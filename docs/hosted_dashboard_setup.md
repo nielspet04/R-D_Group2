@@ -10,6 +10,7 @@ You need one free Supabase project, one free Cloudflare Pages project and GitHub
 2. In the project's **SQL Editor**, run these repository files in order:
    - `supabase/migrations/202611190001_monitor.sql`
    - `supabase/migrations/202611190002_read.sql`
+   - `supabase/migrations/202611280001_pending_jobs.sql`
 3. In project settings, copy the project URL and **publishable** `sb_publishable_...` key. Neither is the database password nor the secret/service-role key.
 4. In PowerShell, from this repository, run:
 
@@ -240,7 +241,51 @@ RND_MONITOR_UPLOAD_KEY_FILE="$HOME/.config/rd-dashboard/scheduler-key" \
   python scripts/monitor_scheduler_upload.py --root "$PWD"
 ```
 
-This queries Slurm only when explicitly run. It does not install cron or create a recurring session. A complete continuously fresh queue is not promised without a separately approved scheduler collector.
+This performs one upload, including pending jobs without any training files.
+Queue observations still upload if accounting is unavailable. The dashboard
+shows the waiting reason and Slurm's estimated start time in Brussels time;
+`N/A` appears as **Not available yet**. Estimates can change. Once running, the
+actual start replaces the estimate. A job leaving the queue becomes `UNKNOWN`
+until accounting confirms its terminal state.
+
+### Keep pending jobs updated while the PC is off
+
+Create a **Scheduler snapshots only** key for the same VSC profile as your
+training key. Save it privately on VSC as
+`~/.config/rd-dashboard/scheduler-key` and apply `chmod 600` to that file.
+Keep the existing training key and upload environment configured as before.
+An alternative scheduler credential path can be set with
+`RND_MONITOR_SCHEDULER_KEY_FILE`.
+
+After pulling the updated checkout on VSC, submit the separate finite CPU helper:
+
+```bash
+mkdir -p logs
+sbatch --export=ALL slurm/monitor_scheduler.slurm
+```
+
+This submits one CPU job (one core, 1 GB, no GPU, up to 12 hours). It polls your
+account's Wice queue/accounting every five minutes once allocated, including jobs
+submitted directly with `sbatch`. The helper can itself queue; updates begin
+when it starts. Read `logs/dashboard-queue-HELPER_JOB_ID.out` to verify uploads.
+It uses the existing `rd_sta2` Conda environment, like the history-follow helper.
+The helper stops after 11.9 hours; submit another helper when monitoring is
+needed beyond that. No permanent login-node process or cron is installed.
+Compute-host scheduler access and outbound HTTPS must work from that allocation.
+Do not run this helper under the training key: scheduler writes require their
+separate scope.
+
+**Refresh view** reads the latest stored snapshot, without querying VSC.
+Observations older than 15 minutes are marked stale. Queue/accounting failures
+are shown separately, and existing rows remain available during an outage.
+Large snapshots are uploaded in chunks without dropping jobs after the first
+200. A complete snapshot is declared only after its last chunk.
+
+To upgrade an existing hosted deployment, apply only the new
+`202611280001_pending_jobs.sql` migration, redeploy `monitor-ingest` and
+`monitor-read`, then build and redeploy the frontend using steps 2–3. The
+migration preserves existing histories, credentials and observations. Use the
+updated uploader on VSC after the backend/frontend are deployed.
 
 ## 9. Free-plan maintenance, exports and rollback
 
@@ -264,6 +309,7 @@ Run checks from the repository root:
 python -m unittest discover -s tests -p 'test_monitor*.py' -v
 npm.cmd run test:db
 npm.cmd run test:projects
+npm.cmd run test:scheduler
 npm.cmd run test:contracts
 deno check supabase/functions/monitor-ingest/index.ts supabase/functions/monitor-read/index.ts supabase/functions/monitor-admin/index.ts
 npm.cmd run build
@@ -280,3 +326,14 @@ and both JavaScript bundles matched the tested local build. The 42 Python
 monitoring tests, database isolation checks, hosted account-switching tests and
 build passed. Niels still needs to configure his own VSC upload key; no training
 or upload from his VSC account was performed during this setup.
+
+28 November 2026: the pending-job migration, updated `monitor-ingest`/`monitor-read`
+functions and frontend were deployed. Production HTML and all three JavaScript
+files matched the tested build. All 52 Python monitoring checks, shared event
+contracts, Postgres scheduler/RLS regressions, existing database checks, hosted
+account-switching checks, type checks and the frontend build passed. Browser QA
+used a local fixture containing pending jobs with/without an estimate and a
+running job, and confirmed filtering and details without console errors.
+The production database retained its six experiments, six attempts and 51 epochs.
+The first live VSC scheduler upload is not yet verified; it requires the updated
+VSC helper, a separate scheduler key and working VSC access.

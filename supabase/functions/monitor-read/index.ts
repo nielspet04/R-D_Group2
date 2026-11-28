@@ -5,6 +5,12 @@ serve(async req=>{
   const url=new URL(req.url),project=url.searchParams.get('project_id');if(!uuid(project))throw new Failure('project_required');
   const identity=await member(req,project),path=route(req,'monitor-read');
   const rpc=(name:string,body:unknown,query='')=>db('rpc/'+name+query,'POST',body,identity.jwt);
+  if(path==='/v1/jobs'){
+    const limit=Math.min(200,Math.max(1,Number(url.searchParams.get('limit')||50))),offset=Number(url.searchParams.get('cursor')||0);
+    if(!Number.isInteger(limit)||!Number.isSafeInteger(offset)||offset<0)throw new Failure('invalid_pagination');
+    const [items,sources]=await Promise.all([rpc('monitor_jobs',{p_project:project,p_limit:limit,p_offset:offset}),rpc('monitor_scheduler_status',{p_project:project})]);
+    return reply({items,sources,next_cursor:items.length===limit?offset+limit:null});
+  }
   if(path==='/v1/overview'){
     const limit=Math.min(200,Math.max(1,Number(url.searchParams.get('limit')||50))),offset=Number(url.searchParams.get('cursor')||0);
     if(!Number.isInteger(limit)||!Number.isSafeInteger(offset)||offset<0)throw new Failure('invalid_pagination');

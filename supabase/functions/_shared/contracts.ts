@@ -20,7 +20,17 @@ export function validateEvent(input:unknown):Event {
   for(const key of ['cluster','phase','reason','error_code','completion_reason'])if(p[key]!==undefined&&(typeof p[key]!=='string'||(p[key] as string).length>100))throw Error('invalid_text');
   if(p.configuration!==undefined&&(!object(p.configuration)||JSON.stringify(p.configuration).length>32768))throw Error('invalid_configuration');
   if(p.gpus!==undefined){if(!Array.isArray(p.gpus)||p.gpus.length>16)throw Error('invalid_gpus');for(const g of p.gpus){if(!object(g)||Object.keys(g).some(k=>!['uuid','index','utilization','memory_used','memory_total'].includes(k))||typeof g.uuid!=='string'||g.uuid.length>100)throw Error('invalid_gpu');for(const k of ['utilization','memory_used','memory_total'])if(typeof g[k]!=='number'||!Number.isFinite(g[k])||(g[k] as number)<0)throw Error('invalid_gpu');if((g.utilization as number)>100)throw Error('invalid_gpu')}}
-  if(e.kind==='scheduler_snapshot'){if(typeof p.cluster!=='string'||!Array.isArray(p.jobs)||p.jobs.length>200)throw Error('invalid_scheduler');for(const j of p.jobs){if(!object(j)||typeof j.job_id!=='string'||typeof j.state!=='string'||Object.keys(j).some(k=>!['job_id','state','name','partition','elapsed','node','exit_code','reason','submitted_at','started_at','ended_at','time_limit'].includes(k)))throw Error('invalid_scheduler')}}
+  if(e.kind==='scheduler_snapshot'){
+    if(typeof p.cluster!=='string'||!(/^[A-Za-z0-9_-]{1,100}$/).test(p.cluster)||!Array.isArray(p.jobs)||p.jobs.length>200)throw Error('invalid_scheduler');
+    for(const j of p.jobs){
+      if(!object(j)||typeof j.job_id!=='string'||!(/^[0-9_+.[\]-]{1,100}$/).test(j.job_id)||typeof j.state!=='string'||!j.state||Object.keys(j).some(k=>!['job_id','state','name','partition','elapsed','node','exit_code','reason','submitted_at','started_at','estimated_start_at','ended_at','time_limit','cluster'].includes(k))||Object.values(j).some(v=>v!==null&&(typeof v!=='string'||v.length>1024)))throw Error('invalid_scheduler');
+      for(const k of ['submitted_at','started_at','estimated_start_at','ended_at'])if(j[k]!==undefined&&j[k]!==null&&(typeof j[k]!=='string'||!/(Z|\+00:00)$/.test(j[k] as string)||!Number.isFinite(Date.parse(j[k] as string))))throw Error('invalid_scheduler_time');
+    }
+    if(p.sources!==undefined){
+      if(!object(p.sources)||Object.keys(p.sources).sort().join(',')!=='sacct,squeue')throw Error('invalid_scheduler_sources');
+      for(const s of Object.values(p.sources))if(!object(s)||Object.keys(s).sort().join(',')!=='complete,status'||!['ok','partial','error'].includes(String(s.status))||typeof s.complete!=='boolean'||(s.complete&&s.status!=='ok'))throw Error('invalid_scheduler_sources');
+    }
+  }
   return e;
 }
 export function validateBatch(input:unknown){

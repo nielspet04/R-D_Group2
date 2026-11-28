@@ -7,6 +7,8 @@ import hashlib
 import io
 import getpass
 import json
+import os
+from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
 import time
@@ -39,34 +41,75 @@ def tail(path, limit=16000):
         return ""
 
 
-def collect(root, cluster="wice", days=7):
+ACTIVE_STATES = {'PENDING', 'RUNNING', 'CONFIGURING', 'COMPLETING', 'SUSPENDED'}
+
+
+def scheduler_time(value):
+    """Commands run in UTC; never interpret an unavailable estimate as epoch zero."""
+    try:
+        stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        return stamp.replace(tzinfo=stamp.tzinfo or timezone.utc).astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def collect_scheduler(cluster="wice", days=7):
     jobs, errors, sources = {}, [], {}
     user = getpass.getuser()
     commands = [
         (["sacct", "-M", cluster, "-u", user, "-X", "-n", "-P", "-S", f"now-{days}days",
-          "--format=JobIDRaw,JobName,State,Partition,Elapsed,NodeList,ExitCode,Submit,Start,End,Timelimit"],
+          "--format=JobIDRaw%100,JobName%200,State%64,Partition%100,Elapsed,NodeList%1000,ExitCode,Submit,Start,End,Timelimit"],
          ["job_id", "name", "state", "partition", "elapsed", "node", "exit_code", "submitted_at", "started_at", "ended_at", "time_limit"]),
-        (["squeue", "-M", cluster, "-u", user, "-h", "-r", "-o", "%i|%j|%T|%P|%M|%N|%R"],
-         ["job_id", "name", "state", "partition", "elapsed", "node", "reason"]),
+        (["squeue", "-M", cluster, "-u", user, "-h", "-r", "-o", "%i|%j|%T|%P|%M|%N|%r|%S|%V"],
+         ["job_id", "name", "state", "partition", "elapsed", "node", "reason", "queue_start", "submitted_at"]),
     ]
+    queued = set()
     for command, fields in commands:
         sources[command[0]] = {'status':'ok', 'complete':True, 'observed_at':time.time()}
         try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+            result = subprocess.run(command, capture_output=True, text=True, timeout=20,
+                                    env={**os.environ, 'TZ':'UTC', 'SLURM_TIME_FORMAT':'standard'})
             if result.returncode:
                 sources[command[0]] = {"status":"error", "complete":False}
                 errors.append(f"{command[0]}: {result.stderr.strip()}")
                 continue
             for line in result.stdout.splitlines():
+                if not line.strip() or line.startswith('CLUSTER:'):
+                    continue
                 values = line.strip().split("|")
-                if len(values) < 7:
+                if len(values) < 7 or not values[0] or not values[2].strip():
+                    sources[command[0]].update(status='partial', complete=False)
+                    errors.append(f'{command[0]}: malformed job row')
                     continue
                 job = dict(zip(fields, values))
                 job["state"] = job["state"].split()[0].rstrip("+")
+                job['cluster'] = cluster
+                for key in ('submitted_at', 'started_at', 'ended_at'):
+                    if key in job:
+                        job[key] = scheduler_time(job[key])
+                if command[0] == 'squeue':
+                    queued.add(job['job_id'])
+                    start = scheduler_time(job.pop('queue_start', None))
+                    job['estimated_start_at'] = start if job['state'] == 'PENDING' else None
+                    job['started_at'] = None if job['state'] == 'PENDING' else start
+                    job['ended_at'] = None
+                elif job['state'] == 'PENDING':
+                    job['started_at'] = None
                 jobs[job["job_id"]] = {**jobs.get(job["job_id"], {}), **job}
         except (OSError, subprocess.SubprocessError) as error:
             sources[command[0]] = {"status":"error", "complete":False}
             errors.append(f"{command[0]}: {error}")
+    if sources['squeue'].get('complete'):
+        for job in jobs.values():
+            if job['job_id'] not in queued and job['state'] in ACTIVE_STATES:
+                job.update(state='UNKNOWN', estimated_start_at=None)
+    return {'schema_version':2, 'collected_at':time.time(), 'cluster':cluster,
+            'jobs':list(jobs.values()), 'errors':errors, 'sources':sources}
+
+
+def collect(root, cluster="wice", days=7):
+    snapshot = collect_scheduler(cluster, days)
+    errors = snapshot['errors']
     runs = []
     paths = list((root / 'results/runs').glob('*/run.json'))
     paths += [p.parent.parent / 'history.json' for p in (root / 'results/runs').glob('*/monitoring/experiment.json')]
@@ -95,6 +138,7 @@ def collect(root, cluster="wice", days=7):
                           'output_root':str(directory), 'attempts':attempts, 'config':config,
                           'job_id': attempts[-1]['job_id'] if attempts else None}
             run = dict(legacy)
+            run['cluster'] = cluster
             if identity:
                 run['run_id'] = identity['experiment_id']
             telemetry_path = directory / 'telemetry.json'
@@ -136,8 +180,7 @@ def collect(root, cluster="wice", days=7):
             runs.append(run)
         except (OSError, ValueError, TypeError, KeyError) as error:
             errors.append(f'{directory.name}: unavailable ({type(error).__name__})')
-    return {'schema_version':2, 'collected_at':time.time(), 'cluster':cluster,
-            'jobs':list(jobs.values()), 'runs':runs, 'errors':errors, 'sources':sources}
+    return {**snapshot, 'runs':runs}
 
 
 

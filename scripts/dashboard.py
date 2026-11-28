@@ -220,7 +220,7 @@ def main():
                 return
             parsed = urlparse(self.path)
             route, query = parsed.path, parse_qs(parsed.query)
-            if route in ('/', '/index.html', '/dashboard.js', '/dashboard.css', '/data-source.js'):
+            if route in ('/', '/index.html', '/dashboard.js', '/dashboard.css', '/data-source.js', '/scheduler.js'):
                 name = 'index.html' if route == '/' else route[1:]
                 content_type = {'html':'text/html; charset=utf-8','js':'text/javascript; charset=utf-8','css':'text/css; charset=utf-8'}[name.rsplit('.',1)[-1]]
                 self.send_payload((ROOT / 'monitoring' / name).read_bytes(), content_type)

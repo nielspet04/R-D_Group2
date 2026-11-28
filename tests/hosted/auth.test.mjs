@@ -17,7 +17,8 @@ const client={auth:{getSession:async()=>({data:{session:user()}}),onAuthStateCha
 const urls=[];
 const fetch=async url=>{
   urls.push(new URL(url));
-  return {ok:true,json:async()=>{if(delayResponse)await delayResponse;return {items:[],next_cursor:null}}};
+  const currentAccount=account;
+  return {ok:true,json:async()=>{if(delayResponse)await delayResponse;return new URL(url).pathname.endsWith('/jobs')?{items:[{job_id:'62942741',state:'PENDING',profile_id:currentAccount}],sources:[{profile_id:currentAccount,label:'wice',cluster:'wice',last_queue_success:'2026-11-28T14:00:00Z',sources:{squeue:{status:'ok',complete:true},sacct:{status:'error',complete:false}}}],next_cursor:null}:{items:[],next_cursor:null}}};
 };
 const source=(await readFile('monitoring/hosted-entry.js','utf8')).replace("import {createClient} from '@supabase/supabase-js';",'const createClient=globalThis.__createClient;');
 const bundled=await build({stdin:{contents:source,resolveDir:process.cwd()+'/monitoring'},bundle:true,write:false,format:'iife',platform:'browser'});
@@ -27,6 +28,12 @@ await window.monitorSource.request('/api/experiments');
 assert.equal(urls.at(-1).searchParams.get('project_id'),'niels-project');
 assert.equal(elements.get('project-choice').children.length,1);
 assert.equal(elements.get('project-choice').children[0].textContent,'niels');
+const jobs=await window.monitorSource.request('/api/jobs');
+assert.equal(urls.at(-1).searchParams.get('project_id'),'niels-project');
+assert.equal(jobs.items[0].job_id,'62942741');
+const status=await window.monitorSource.request('/api/status');
+assert.equal(status.sources['scheduler:niels:wice'].status,'partial');
+assert.equal(status.sources['scheduler:niels:wice'].stale_after,900);
 
 // Token refresh keeps the current account's project, while identity changes clear private UI.
 authChange('TOKEN_REFRESHED',user());
@@ -37,12 +44,15 @@ elements.get('detail').textContent='private-run';
 let release;
 delayResponse=new Promise(resolve=>release=resolve);
 const oldRequest=window.monitorSource.request('/api/experiments');
+const oldJobs=window.monitorSource.request('/api/jobs');
 await new Promise(resolve=>setTimeout(resolve,0));
 account='emiel';authChange('SIGNED_IN',user());
 assert.equal(elements.get('new-key').value,'');
 assert.equal(elements.get('detail').textContent,'');
 release();delayResponse=null;
 await assert.rejects(oldRequest,/response discarded/);
+await assert.rejects(oldJobs,/response discarded/);
+assert.equal((await window.monitorSource.request('/api/status')).sources.scheduler.status,'unavailable','switching accounts clears cached scheduler observations');
 await window.monitorSource.request('/api/experiments');
 assert.equal(urls.at(-1).searchParams.get('project_id'),'emiel-project');
 assert.equal(elements.get('project-choice').children.length,1);

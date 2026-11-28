@@ -27,8 +27,11 @@ FIELDS = {
     'training_finished': {'completion_reason'},
     'training_failed': {'error_code'},
     'batch_exit_reported': {'exit_code'},
-    'scheduler_snapshot': {'jobs', 'cluster'},
+    'scheduler_snapshot': {'jobs', 'cluster', 'sources'},
 }
+
+SCHEDULER_FIELDS = {'job_id', 'state', 'name', 'partition', 'elapsed', 'node', 'exit_code',
+                    'reason', 'submitted_at', 'started_at', 'estimated_start_at', 'ended_at', 'time_limit', 'cluster'}
 
 
 def identifier(value):
@@ -99,6 +102,31 @@ def validate_event(event):
             raise ValueError('Recall must be a fraction')
     if kind == 'batch_exit_reported' and (type(payload.get('exit_code')) is not int or not 0 <= payload['exit_code'] <= 255):
         raise ValueError('Invalid exit code')
+    if kind == 'scheduler_snapshot':
+        if not isinstance(payload.get('cluster'), str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', payload['cluster']):
+            raise ValueError('Invalid scheduler cluster')
+        if not isinstance(payload.get('jobs'), list) or len(payload['jobs']) > 200:
+            raise ValueError('Invalid scheduler jobs')
+        for job in payload['jobs']:
+            if (not isinstance(job, dict) or set(job)-SCHEDULER_FIELDS
+                or not isinstance(job.get('job_id'), str) or not re.fullmatch(r'[0-9_+.\[\]-]{1,100}', job['job_id'])
+                or not isinstance(job.get('state'), str) or not job['state']
+                or any(v is not None and (not isinstance(v, str) or len(v)>1024) for v in job.values())):
+                raise ValueError('Invalid scheduler job')
+            for key in ('submitted_at', 'started_at', 'estimated_start_at', 'ended_at'):
+                if job.get(key) is not None:
+                    value = datetime.fromisoformat(job[key].replace('Z', '+00:00'))
+                    if value.tzinfo is None or value.utcoffset().total_seconds() != 0:
+                        raise ValueError('Scheduler timestamp must be UTC')
+        if 'sources' in payload:
+            sources = payload['sources']
+            if not isinstance(sources, dict) or set(sources) != {'squeue', 'sacct'}:
+                raise ValueError('Invalid scheduler sources')
+            for value in sources.values():
+                if (not isinstance(value, dict) or set(value) != {'status', 'complete'}
+                    or value['status'] not in ('ok', 'partial', 'error') or type(value['complete']) is not bool
+                    or (value['complete'] and value['status'] != 'ok')):
+                    raise ValueError('Invalid scheduler source')
     if len(encode(event)) > MAX_BATCH_BYTES-1024:
         raise ValueError('Event too large')
     return event

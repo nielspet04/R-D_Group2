@@ -67,7 +67,8 @@
     ],
     "scheduler_snapshot": [
       "cluster",
-      "jobs"
+      "jobs",
+      "sources"
     ]
   },
   "metrics": [

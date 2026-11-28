@@ -12,7 +12,7 @@ html=html.replace('<script src="/data-source.js" defer></script>','<script src="
 html=html.replace('</head>','<link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#0c121c"></head>');
 await writeFile(directory+'/index.html',html);
 await writeFile(directory+'/config.js','window.MONITOR_CONFIG='+JSON.stringify(config)+';\n');
-for(const file of ['dashboard.css','dashboard.js','manifest.webmanifest','icon.svg'])await copyFile('monitoring/'+file,directory+'/'+file);
+for(const file of ['dashboard.css','dashboard.js','scheduler.js','manifest.webmanifest','icon.svg'])await copyFile('monitoring/'+file,directory+'/'+file);
 await build({entryPoints:['monitoring/hosted-entry.js'],outfile:directory+'/hosted-source.js',bundle:true,minify:true,platform:'browser',target:['es2022'],legalComments:'eof'});
 const connect=config.supabaseUrl||'https://*.supabase.co';
 await writeFile(directory+'/_headers',`/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ${connect}; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'\n/config.js\n  Cache-Control: no-store\n`);

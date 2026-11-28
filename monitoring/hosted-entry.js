@@ -1,11 +1,11 @@
 import {createClient} from '@supabase/supabase-js';
 import {ProjectScope} from './hosted-projects.js';
 const config=window.MONITOR_CONFIG||{};
-let session=null, client=null, latestOverview=null;
+let session=null, client=null, latestOverview=null, latestJobs=null;
 const scope=new ProjectScope(config.projectId);
 let projectReady=Promise.resolve();
 const $=id=>document.getElementById(id);
-function clearPrivate(){for(const id of ['jobs','detail','compare','sources','cards','notice','empty','owner-message']){$(id).replaceChildren();delete $(id).dataset.signature}if($('new-key'))$('new-key').value='';if($('key-list'))$('key-list').replaceChildren();$('key-result').hidden=true;$('key-controls').hidden=true;latestOverview=null;window.dispatchEvent(new Event('monitor:signout'))}
+function clearPrivate(){for(const id of ['jobs','detail','compare','sources','cards','notice','empty','owner-message']){$(id).replaceChildren();delete $(id).dataset.signature}if($('new-key'))$('new-key').value='';if($('key-list'))$('key-list').replaceChildren();$('key-result').hidden=true;$('key-controls').hidden=true;latestOverview=null;latestJobs=null;window.dispatchEvent(new Event('monitor:signout'))}
 async function call(functionName,path,method='GET',body){
   await projectReady;
   if(!session)throw Error('Sign in to view private results.');
@@ -29,10 +29,20 @@ window.monitorSource={mode:'hosted',ready:null,async request(path){
   await projectReady;
   const context=scope.capture();
   const url=new URL(path,location.origin);
-  if(url.pathname==='/api/jobs')return {items:[],next_cursor:null};
+  if(url.pathname==='/api/jobs'){
+    const items=[];let cursor=0,sources=[];
+    do{const page=await call('monitor-read','jobs?limit=200&cursor='+cursor);items.push(...page.items);sources=page.sources||[];cursor=page.next_cursor;if(items.length>=10000&&cursor!==null)throw Error('Too many jobs to display; narrow the scheduler history.');}while(cursor!==null);
+    scope.assert(context);latestJobs={items,sources,next_cursor:null};return latestJobs;
+  }
   if(url.pathname==='/api/status'){
     const items=latestOverview?.items||[],times=items.map(r=>Date.parse(r.last_measurement)).filter(Number.isFinite);
-    return {sources:{api:{status:'ok',last_success:times.length?Math.max(...times)/1000:null,cluster:'last uploaded training observation'}}};
+    const schedulerSources={};
+    for(const s of latestJobs?.sources||[]){
+      const queue=s.sources?.squeue,accounting=s.sources?.sacct;
+      schedulerSources['scheduler:'+s.profile_id+':'+s.cluster]={label:'Slurm · '+s.label,status:queue?.status==='ok'?(accounting?.status==='ok'?'ok':'partial'):'error',last_success:s.last_queue_success?Date.parse(s.last_queue_success)/1000:null,cluster:s.cluster,stale_after:900,errors:[...(queue?.status!=='ok'?['Queue collection unavailable or incomplete']:[]),...(accounting?.status!=='ok'?['Accounting collection unavailable or incomplete']:[])]};
+    }
+    if(!Object.keys(schedulerSources).length)schedulerSources.scheduler={label:'Slurm',status:'unavailable',cluster:'No scheduler snapshots uploaded',stale_after:900};
+    return {sources:{api:{status:'ok',last_success:times.length?Math.max(...times)/1000:null,cluster:'last uploaded training observation'},...schedulerSources}};
   }
   if(url.pathname==='/api/experiments'){
     const items=[];let cursor=0;
