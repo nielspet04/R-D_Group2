@@ -12,7 +12,12 @@
 #SBATCH --output=logs/sta2-test-62771307-%j.out
 set -euo pipefail
 cd /data/leuven/397/vsc39706/R-D_Group2
-module load cluster/wice/gpu_a100
+module load "${STA2_TEST_CLUSTER_MODULE:-cluster/wice/gpu_a100}"
+STA2_TEST_GPUS="${STA2_TEST_GPUS:-2}"
+case "$STA2_TEST_GPUS" in
+  1|2) ;;
+  *) printf 'STA2_TEST_GPUS must be 1 or 2\n' >&2; exit 2 ;;
+esac
 STA2_PYTHON=/data/leuven/397/vsc39706/conda_envs/rd_sta2/bin/python
 export PREP="$PWD/results/sta2/codabench-first-62771307/preparation"
 export STA_CKPT="$PWD/results/sta2/full-h100-62771307/checkpoints/best.pt"
@@ -67,11 +72,11 @@ test ! -e "$STA_OUTPUT"
 mkdir -p "$STA_OUTPUT"
 cp "$PREP/preflight.json" "$STA_OUTPUT/preflight.json"
 git rev-parse HEAD > "$STA_OUTPUT/inference-source-commit.txt"
-sha256sum slurm/sta2_test_a100.slurm scripts/evaluate_sta2.py \
+sha256sum "${BASH_SOURCE[@]}" scripts/evaluate_sta2.py \
   "$BACKBONE_CONFIG" "$METADATA" "$COURSE_TEST" > "$STA_OUTPUT/inference-inputs.sha256"
 nvidia-smi --query-gpu=index,name,memory.total --format=csv
 srun --ntasks=1 --export=ALL "$STA2_PYTHON" -m torch.distributed.run \
-  --standalone --nnodes=1 --nproc_per_node=2 scripts/evaluate_sta2.py \
+  --standalone --nnodes=1 --nproc_per_node="$STA2_TEST_GPUS" scripts/evaluate_sta2.py \
   --split test --events "$COURSE_TEST" --checkpoint "$STA_CKPT" \
   --backbone-checkpoint "$BACKBONE" --backbone-config "$BACKBONE_CONFIG" \
   --raw-dir "$RAW_DIR" --metadata "$METADATA" --annotations "$ANNOTATIONS" \

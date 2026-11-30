@@ -236,6 +236,29 @@ charges from VSC accounting after settlement and record them separately from the
 New artifact location:
 `results/sta2/competition-final-<EVAL_JOB>/selected/verified/{predictions.pt,metrics.json}`.
 
+### Alternative after prolonged A100 queueing
+
+`slurm/sta2_test_h100.slurm` requests one H100, 16 CPU cores, 128000 MB, and four
+hours. It sources the same inference implementation with the H100 module and one
+PyTorch worker. Checkpoint, course CSV, priors, observation rules, two-pass reload
+verification, and output layout are unchanged. Both launcher files are included in
+the saved source hashes. Four hours remains a provisional cap, not measured runtime.
+Requiring one GPU may help placement, but does not guarantee an earlier start.
+
+```bash
+set -o pipefail
+mkdir -p logs
+sam-quote sbatch slurm/sta2_test_h100.slurm \
+  | tee logs/sta2-test-h100-62771307-quote.txt
+```
+
+Keep the existing A100 request queued while comparing the live quote and actual
+GPU allocations. If switching, first recheck the old job: reuse it if it has
+already completed and follow it if it is running. If it remains pending, cancel
+it and confirm cancellation before submitting the H100 alternative. Do not spend
+on two concurrent copies. Record the new job ID and quote; the H100 log is
+`logs/sta2-test-h100-62771307-<JOB_ID>.out`. Actual charges require settled accounting.
+
 ## 4. Export and strictly validate STA on CPU
 
 Run in the same configured environment on the login/CPU side after inference ends.
