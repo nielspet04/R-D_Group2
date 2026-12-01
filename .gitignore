@@ -31,6 +31,7 @@ runs/
 wandb/
 results_old_subset/
 *.log
+submission/
 
 # Model checkpoints and competition submissions
 *.ckpt

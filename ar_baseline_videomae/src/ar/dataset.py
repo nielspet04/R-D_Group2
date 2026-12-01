@@ -68,7 +68,40 @@ class ClipDataset(Dataset):
     def __len__(self):
         return len(self.df)
 
+    @staticmethod
+    def _random_resized_crop(x, rng, scale=(0.35, 1.0), ratio=(3 / 4, 4 / 3)):
+        """Random crop of 35-100% of the frame area with random aspect ratio (same box for all frames)."""
+        _, _, H, W = x.shape
+        for _ in range(10):
+            a = H * W * rng.uniform(*scale)
+            r = float(np.exp(rng.uniform(np.log(ratio[0]), np.log(ratio[1]))))
+            w, h = int(round(np.sqrt(a * r))), int(round(np.sqrt(a / r)))
+            if 0 < w <= W and 0 < h <= H:
+                top, left = int(rng.integers(0, H - h + 1)), int(rng.integers(0, W - w + 1))
+                return x[:, :, top:top + h, left:left + w]
+        s = min(H, W)  # fallback: central square
+        top, left = (H - s) // 2, (W - s) // 2
+        return x[:, :, top:top + s, left:left + s]
+
+    @staticmethod
+    def _color_jitter(x, rng, b=0.3, c=0.3, sat=0.3):
+        """Brightness / contrast / saturation jitter, one random factor per clip (x in [0,1])."""
+        x = x * float(rng.uniform(1 - b, 1 + b))
+        m = x.mean()
+        x = (x - m) * float(rng.uniform(1 - c, 1 + c)) + m
+        g = x.mean(1, keepdim=True)
+        x = g + (x - g) * float(rng.uniform(1 - sat, 1 + sat))
+        return x.clamp_(0.0, 1.0)
+
     def _transform(self, x: torch.Tensor, rng: np.random.Generator) -> torch.Tensor:
+        if self.train and self.aug == "strong":
+            x = self._random_resized_crop(x, rng)
+            x = F.interpolate(x, size=(self.crop, self.crop), mode="bilinear",
+                              align_corners=False, antialias=True)
+            if rng.random() < 0.5:
+                x = x.flip(-1)
+            x = self._color_jitter(x, rng)
+            return (x - MEAN) / STD
         _, _, H, W = x.shape
         aug = self.train and self.aug == "basic"
         base = round(self.crop * 256 / 224)

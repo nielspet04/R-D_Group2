@@ -4,7 +4,7 @@
 #SBATCH --job-name=ar_eval
 #SBATCH --account=lp_edu_rdlab
 #SBATCH --clusters=wice
-#SBATCH --partition=gpu_h100
+#SBATCH --partition=gpu_a100
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=16

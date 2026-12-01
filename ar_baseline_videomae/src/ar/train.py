@@ -24,6 +24,7 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
 from .dataset import ClipDataset
+from .losses import KINDS, VerbNounLoss, class_counts
 from .metrics import Meter
 from .model import DEFAULT_MODEL, VideoMAEVerbNoun
 from .utils import load_annotations
@@ -46,6 +47,9 @@ def parse_args():
     p.add_argument("--freeze_backbone", action="store_true")
     p.add_argument("--grad_ckpt", action="store_true", help="gradient checkpointing (saves memory)")
     p.add_argument("--dropout", type=float, default=0.1)
+    p.add_argument("--head", choices=["linear", "attn"], default="linear",
+                   help="linear = mean pooling + linear heads (baseline); attn = attention pooling per task")
+    p.add_argument("--attn_heads", type=int, default=8, help="attention heads of the attention pooling")
     # optimisation
     p.add_argument("--epochs", type=int, default=15)
     p.add_argument("--batch_size", type=int, default=8)
@@ -55,7 +59,15 @@ def parse_args():
     p.add_argument("--wd", type=float, default=0.05)
     p.add_argument("--warmup_epochs", type=float, default=1.0)
     p.add_argument("--label_smoothing", type=float, default=0.1)
-    p.add_argument("--aug", choices=["basic", "none"], default="basic")
+    p.add_argument("--loss", choices=KINDS, default="ce",
+                   help="ce = baseline; logit_adj / weighted = long-tail losses (see losses.py)")
+    p.add_argument("--la_tau", type=float, default=1.0, help="strength of logit adjustment")
+    p.add_argument("--cb_beta", type=float, default=0.999, help="beta of the effective-number weights")
+    p.add_argument("--min_count", type=float, default=10, help="clamp for class counts in logit_adj")
+    p.add_argument("--aug", choices=["basic", "strong", "none"], default="basic",
+                   help="strong = random-resized-crop + flip + colour jitter (see dataset.py)")
+    p.add_argument("--mixup", type=float, default=0.0, help="mixup alpha (0 = off), e.g. 0.2")
+    p.add_argument("--mix_prob", type=float, default=0.5, help="fraction of batches that get mixup")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--log_every", type=int, default=20)
@@ -130,6 +142,11 @@ def export_predictions(df, store, out_dir, export_json):
     sub = df.iloc[idx.numpy()].reset_index(drop=True)
     rows = pd_rows(sub, vl, nl, top_i, n_noun)
     pd.DataFrame(rows).to_csv(out_dir / "preds_val.csv", index=False)
+    # raw logits, so post-hoc analyses (scripts/logit_sweep.py) need no GPU
+    np.savez_compressed(out_dir / "val_logits.npz", verb=vl.numpy().astype(np.float32),
+                        noun=nl.numpy().astype(np.float32),
+                        narration_id=sub["narration_id"].to_numpy().astype(str),
+                        verb_true=sub["verb_class"].to_numpy(), noun_true=sub["noun_class"].to_numpy())
     if export_json:
         results = {}
         for r, nid in enumerate(sub["narration_id"]):
@@ -196,6 +213,8 @@ def main():
         ck = torch.load(ck_path, map_location="cpu", weights_only=False)
         for k in ("model", "frames", "crop", "n_verb", "n_noun"):
             setattr(args, k, ck["args"][k])
+        for k, d in (("head", "linear"), ("attn_heads", 8)):  # old checkpoints have no such keys
+            setattr(args, k, ck["args"].get(k, d))
         print(f"eval_only: checkpoint {ck_path} (epoch {ck['epoch']})", flush=True)
     set_seed(args.seed)
 
@@ -220,7 +239,8 @@ def main():
     va_loader = make_loader(va_ds, args, dev, shuffle=False)
 
     model = VideoMAEVerbNoun(args.model, args.frames, args.n_verb, args.n_noun, args.dropout,
-                             args.freeze_backbone, args.grad_ckpt).to(dev)
+                             args.freeze_backbone, args.grad_ckpt,
+                             args.head, args.attn_heads).to(dev)
 
     if args.eval_only:
         model.load_state_dict(ck["model"])
@@ -232,6 +252,10 @@ def main():
         return
 
     tr_ds = ClipDataset(tr_df, args.video_root, args.frames, True, args.crop, args.aug, args.seed, args.skip_missing)
+    criterion = VerbNounLoss(args.loss, class_counts(tr_ds.df["verb_class"].to_numpy(), args.n_verb),
+                             class_counts(tr_ds.df["noun_class"].to_numpy(), args.n_noun),
+                             args.label_smoothing, args.la_tau, args.cb_beta, args.min_count).to(dev)
+    print(f"loss={args.loss}", flush=True)
     gen = torch.Generator()
     tr_loader = make_loader(tr_ds, args, dev, shuffle=True, gen=gen)
     steps_per_epoch = max(1, len(tr_loader) // args.accum)
@@ -263,10 +287,19 @@ def main():
         t0, loss_sum, n_it = time.time(), 0.0, 0
         for it, (x, v, n, _) in enumerate(tr_loader):
             x, v, n = x.to(dev, non_blocking=True), v.to(dev), n.to(dev)
+            mix_rng = np.random.default_rng([args.seed, epoch, it, 7])  # reproducible mixup decisions
+            use_mix = args.mixup > 0 and x.shape[0] > 1 and mix_rng.random() < args.mix_prob
+            if use_mix:  # mixup: blend two clips, blend the two labels' losses with the same weight
+                lam = float(mix_rng.beta(args.mixup, args.mixup))
+                perm = torch.from_numpy(mix_rng.permutation(x.shape[0])).to(dev)
+                x = lam * x + (1 - lam) * x[perm]
             with torch.autocast(device_type=dev.type, dtype=amp_dtype, enabled=amp_dtype is not None):
                 vl, nl = model(x)
-            loss = (F.cross_entropy(vl.float(), v, label_smoothing=args.label_smoothing)
-                    + F.cross_entropy(nl.float(), n, label_smoothing=args.label_smoothing))
+            vl, nl = vl.float(), nl.float()
+            if use_mix:
+                loss = lam * criterion(vl, nl, v, n) + (1 - lam) * criterion(vl, nl, v[perm], n[perm])
+            else:
+                loss = criterion(vl, nl, v, n)
             scaler.scale(loss / args.accum).backward()
             loss_sum += float(loss)
             n_it += 1
