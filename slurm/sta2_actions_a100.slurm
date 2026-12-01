@@ -12,10 +12,16 @@
 #SBATCH --output=logs/sta2-actions-62771307-%j.out
 set -euo pipefail
 cd /data/leuven/397/vsc39706/R-D_Group2
-module load cluster/wice/gpu_a100
+module load "${STA2_ACTION_CLUSTER_MODULE:-cluster/wice/gpu_a100}"
+STA2_ACTION_GPUS="${STA2_ACTION_GPUS:-2}"
+case "$STA2_ACTION_GPUS" in
+  1|2) ;;
+  *) printf 'STA2_ACTION_GPUS must be 1 or 2\n' >&2; exit 2 ;;
+esac
 STA2_PYTHON=/data/leuven/397/vsc39706/conda_envs/rd_sta2/bin/python
 experiment=results/sta2/action-scores-62771307
-test -s "$experiment/preparation/quote.txt"
+quote_file="${STA2_ACTION_QUOTE_FILE:-$experiment/preparation/quote.txt}"
+test -s "$quote_file"
 test -s "$experiment/preparation/balance.txt"
 exec 9>"$experiment/inference.lock"
 flock -n 9 || { printf 'Another action inference is active; stopping duplicate.\n' >&2; exit 1; }
@@ -44,14 +50,15 @@ PY
 output="$experiment/inference-$SLURM_JOB_ID"
 test ! -e "$output"
 mkdir -p "$output"
-cp "$experiment/preparation/"{preflight.json,quote.txt,balance.txt} "$output/"
+cp "$experiment/preparation/"{preflight.json,balance.txt} "$output/"
+cp "$quote_file" "$output/quote.txt"
 git rev-parse HEAD > "$output/source-commit.txt"
 sha256sum "${BASH_SOURCE[@]}" scripts/evaluate_sta2.py src/sta2/{evaluation,artifacts,action_scoring}.py \
   > "$output/source.sha256"
 export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 PYTHONUNBUFFERED=1
 unset SLURM_MEM_PER_CPU SLURM_MEM_PER_GPU SLURM_TRES_PER_TASK
 srun --ntasks=1 --export=ALL "$STA2_PYTHON" -m torch.distributed.run \
-  --standalone --nnodes=1 --nproc_per_node=2 scripts/evaluate_sta2.py \
+  --standalone --nnodes=1 --nproc_per_node="$STA2_ACTION_GPUS" scripts/evaluate_sta2.py \
   --split validation --retain-action-logits \
   --checkpoint results/sta2/full-h100-62771307/checkpoints/best.pt \
   --backbone-checkpoint /data/leuven/397/vsc39706/sta2/checkpoints/vjepa2_1_vitG_384.pt \

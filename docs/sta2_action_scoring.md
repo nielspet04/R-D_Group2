@@ -83,6 +83,38 @@ results/sta2/action-scores-62771307/inference-<J>/verified/metrics.json
 
 The allocation ends when the launcher exits. Run CPU comparison after it ends.
 
+### One-H100 alternative
+
+`slurm/sta2_actions_h100.slurm` uses one H100, 16 CPUs, 128000 MB and the same
+four-hour cap. It shares the A100 workflow with the H100 module and one PyTorch
+worker. The checkpoint, full validation set, two passes, fallback checks and
+cross-partition inference lock are unchanged. Transfer the updated A100 helper
+and H100 wrapper together before running this alternative.
+
+To compare resource prices immediately using an existing VSC A100 script, this
+command is **quote-only** and needs no new file:
+
+```bash
+sam-quote sbatch --partition=gpu_h100 --gpus-per-node=1 --time=04:00:00 \
+  slurm/sta2_actions_a100.slurm
+```
+
+It quotes resource overrides only. For actual H100 execution use the new H100
+wrapper, which also switches the module and worker count. After transferring it,
+record its own live quote:
+
+```bash
+set -o pipefail
+sam-quote sbatch slurm/sta2_actions_h100.slurm \
+  | tee results/sta2/action-scores-62771307/preparation/quote-h100.txt
+```
+
+After the live quote and remaining budget check pass, and after confirming no
+A100 or H100 copy is pending/running, the matching command is
+`sbatch slurm/sta2_actions_h100.slurm`. No H100 allocation is authorized by merely
+requesting a quote. Follow any existing running copy; do not launch both variants.
+Node states alone do not predict the start time or inference runtime.
+
 ## 3. Compare on CPU
 
 For a new inference job, with `J` set to its actual ID:

@@ -18,7 +18,7 @@ fi
 sam-balance | tee "$experiment/preparation/balance.txt"
 squeue -M wice -u "$USER" -o '%i %j %P %T %M %l %R' \
   | tee "$experiment/preparation/queue.txt"
-duplicates=$(squeue -M wice -h -n sta2-actions-62771307 -o '%i %u %T')
+duplicates=$(squeue -M wice -h -n sta2-actions-62771307,sta2-actions-h100-62771307 -o '%i %u %T')
 if [[ -n "$duplicates" ]]; then
   printf 'Existing action inference job; follow it instead of submitting another:\n%s\n' "$duplicates"
   exit 1
