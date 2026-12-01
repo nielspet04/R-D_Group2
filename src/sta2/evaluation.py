@@ -464,6 +464,7 @@ def collect_local_predictions(
     verb_prior: Tensor,
     noun_prior: Tensor,
     bf16: bool,
+    retain_action_logits: bool = False,
 ) -> list[dict[str, Any]]:
     """Run read-only inference and return one record per sampler item."""
 
@@ -512,6 +513,9 @@ def collect_local_predictions(
             if required.difference(outputs):
                 raise ValueError("model omitted required prediction heads")
             for name in required:
+                classes = getattr(model.head, name.replace("_logits", "_classifier")).out_features
+                if outputs[name].shape != (batch_size, classes):
+                    raise ValueError(f"model produced wrong-shaped {name}")
                 if not torch.isfinite(outputs[name]).all().item():
                     raise ValueError(f"model produced nonfinite {name}")
 
@@ -575,6 +579,11 @@ def collect_local_predictions(
                     )
                     record["noun_label"] = int(
                         cpu_batch["noun_label"][index].item()
+                    )
+                if retain_action_logits:
+                    record["action_logits"] = (
+                        None if status in FALLBACK_STATUSES else
+                        outputs["action_logits"][index].detach().float().cpu().numpy().copy()
                     )
                 records.append(record)
 
@@ -700,6 +709,9 @@ def merge_prediction_records(
         )
 
     ordered = [unique[row_index] for row_index in expected_order]
+    if any("action_logits" in record for record in ordered):
+        from src.sta2.action_scoring import validate_action_records
+        validate_action_records(ordered)
     for record in ordered:
         for name in ("verb_probabilities", "noun_probabilities"):
             scores = np.asarray(record[name])
@@ -906,7 +918,7 @@ def save_predictions_atomic(
     temporary = path.with_suffix(path.suffix + ".tmp")
     torch.save(
         {
-            "schema_version": 1,
+            "schema_version": 2 if "action_retention" in metadata else 1,
             "metadata": dict(metadata),
             "predictions": [
                 _serializable_record(record) for record in records

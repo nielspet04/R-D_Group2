@@ -6,6 +6,9 @@ import numpy as np
 import torch
 
 from src.sta2.data import sha256_file
+from src.sta2.action_scoring import (
+    FALLBACK_REPRESENTATION, checked_pairs, event_order_sha256, validate_action_records,
+)
 from src.sta2.evaluation import (
     FALLBACK_STATUSES, VALID_STATUSES, action_vocabulary_sha256,
     merge_prediction_records,
@@ -36,13 +39,54 @@ def require_compatible(metadata, expected):
             raise ValueError(f"incompatible run metadata: {key}; expected {value!r}, got {metadata.get(key)!r}")
 
 
-def load_prediction_artifact(path, events, expected):
+def action_retention_metadata(vocabulary, events):
+    pairs = checked_pairs(vocabulary).tolist()
+    return {"schema_version": 1, "representation": "cpu_fp32_logits",
+            "fallback": FALLBACK_REPRESENTATION, "action_vocabulary": pairs,
+            "action_vocabulary_sha256": action_vocabulary_sha256(pairs),
+            "event_order_sha256": event_order_sha256(events), "reload_verified": True}
+
+
+def load_prediction_artifact(path, events, expected, *, require_action_logits=False, action_vocabulary=None):
     artifact = torch.load(Path(path), map_location="cpu", weights_only=True)
-    if not isinstance(artifact, dict) or artifact.get("schema_version") != 1:
-        raise ValueError("expected E4 prediction artifact schema_version=1")
+    if not isinstance(artifact, dict) or artifact.get("schema_version") not in (1, 2):
+        raise ValueError("expected prediction artifact schema_version=1 or 2")
+    rich = artifact["schema_version"] == 2
+    if require_action_logits and not rich:
+        raise ValueError("action scoring requires retained action logits (artifact schema_version=2)")
     metadata = artifact.get("metadata")
     if not isinstance(metadata, dict):
         raise ValueError("prediction artifact lacks metadata")
+    retention = metadata.get("action_retention")
+    if rich:
+        if metadata.get("schema_version") != 2:
+            raise ValueError("retained artifact metadata must use schema_version=2")
+        if not isinstance(retention, dict):
+            raise ValueError("version 2 requires action_retention metadata")
+        vocabulary = checked_pairs(retention.get("action_vocabulary")).tolist()
+        if action_vocabulary is not None and vocabulary != checked_pairs(action_vocabulary).tolist():
+            raise ValueError("retained ordered action vocabulary differs from checkpoint/training vocabulary")
+        wanted = action_retention_metadata(vocabulary, events)
+        if retention != wanted or retention["action_vocabulary_sha256"] != metadata.get("auxiliary_action_vocabulary_sha256"):
+            raise ValueError("action retention vocabulary/order/reload metadata disagrees")
+        for key in ("checkpoint_sha256", "backbone_sha256", "target_events_sha256",
+                    "valid_action_vocabulary_sha256"):
+            digest = metadata.get(key)
+            if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                raise ValueError(f"retained artifact requires valid provenance hash: {key}")
+        for key in ("annotations", "train_split", "validation_split"):
+            digest = metadata.get("split_hashes", {}).get(key)
+            if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                raise ValueError(f"retained artifact requires data provenance hash: {key}")
+        inputs = metadata.get("inference_inputs", {})
+        for key in ("backbone_config_sha256", "timing_manifest_sha256"):
+            digest = inputs.get(key)
+            if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                raise ValueError(f"retained artifact lacks inference provenance: {key}")
+        if not inputs.get("raw_dir") or not inputs.get("timing_manifest"):
+            raise ValueError("retained artifact lacks video/timing input identities")
+    elif retention is not None:
+        raise ValueError("basic schema cannot contain action retention metadata")
     require_compatible(metadata, expected)
     if metadata.get("fresh_reload_verified") is not True:
         raise ValueError("E4 fresh-reload verification is required")
@@ -70,8 +114,23 @@ def load_prediction_artifact(path, events, expected):
             if vector.dtype != torch.float32:
                 raise ValueError(f"{name} must use FP32")
             record[name] = vector.numpy().copy()
+        if rich:
+            if "action_logits" not in record:
+                raise ValueError("retained action_logits missing from event")
+            vector = record["action_logits"]
+            if vector is not None:
+                if (not isinstance(vector, torch.Tensor) or vector.dtype != torch.float32
+                        or vector.shape != (len(vocabulary),) or vector.layout != torch.strided):
+                    raise ValueError("action_logits must be a CPU FP32 vector matching vocabulary dimension")
+                record["action_logits"] = vector.numpy().copy()
+        elif "action_logits" in record:
+            raise ValueError("basic artifacts cannot silently contain retained action logits")
         # Ignore saved auxiliary/ranking diagnostics and recompute primary metrics.
         records.append(record)
+    if rich:
+        validate_action_records(records, len(vocabulary))
+        if [row["row_index"] for row in records] != events.row_index.tolist():
+            raise ValueError("retained artifact event order differs from input table")
     return metadata, merge_prediction_records(records, events, world_size=1)
 
 

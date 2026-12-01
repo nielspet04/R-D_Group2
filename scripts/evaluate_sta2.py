@@ -20,6 +20,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.sta2.backbone import FrozenAnticipationBackbone  # noqa: E402
+from src.sta2.artifacts import action_retention_metadata  # noqa: E402
 from src.sta2.data import (  # noqa: E402
     STAClipDataset,
     collate_sta_clips,
@@ -100,6 +101,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--workers", type=int)
+    parser.add_argument("--retain-action-logits", action="store_true",
+                        help="Opt in to version-2 CPU FP32 action logits and ordered vocabulary")
     return parser.parse_args(argv)
 
 
@@ -212,6 +215,7 @@ def _run_prediction_pass(
     noun_prior: torch.Tensor,
     bf16: bool,
     world_size: int,
+    retain_action_logits: bool = False,
 ) -> list[dict[str, Any]]:
     def progress_batches():
         rank = int(os.environ.get("RANK", "0"))
@@ -228,6 +232,7 @@ def _run_prediction_pass(
         verb_prior=verb_prior,
         noun_prior=noun_prior,
         bf16=bf16,
+        retain_action_logits=retain_action_logits,
     )
     gathered = _gather_records(local_records, world_size)
     return merge_prediction_records(
@@ -255,6 +260,25 @@ def evaluate_checkpoint(args: argparse.Namespace) -> dict[str, Any]:
         )
         checkpoint = load_evaluation_checkpoint(args.checkpoint)
         configuration = checkpoint["configuration"]
+        retain_action_logits = getattr(args, "retain_action_logits", False)
+        inference_inputs = None
+        if retain_action_logits:
+            if any((args.output_dir / name).exists() for name in ("predictions.pt", "metrics.json")):
+                raise FileExistsError("retained-action output already exists; preserve/reuse the verified artifact")
+            backbone_config = _read_yaml(args.backbone_config)
+            if backbone_config != configuration.get("backbone_config"):
+                raise ValueError("backbone YAML differs from checkpoint configuration")
+            from src.sta2.transforms import resolve_preprocessing
+            if resolve_preprocessing(backbone_config.get("preprocessing")) != resolve_preprocessing():
+                raise ValueError("dataset preprocessing differs from saved backbone configuration")
+            inference_inputs = {
+                "backbone_config_sha256": sha256_file(args.backbone_config),
+                "timing_manifest_sha256": sha256_file(args.metadata),
+                "timing_manifest": str(args.metadata.resolve()),
+                "raw_dir": str(args.raw_dir.resolve()),
+            }
+            if args.split == "validation" and configuration.get("metadata_sha256") != inference_inputs["timing_manifest_sha256"]:
+                raise ValueError("validation timing manifest differs from training")
         if configuration.get("final_training") and args.split != "test":
             raise ValueError("final retraining has no held-out validation; use --split test")
         checkpoint_epoch = int(checkpoint["epoch"])
@@ -287,6 +311,7 @@ def evaluate_checkpoint(args: argparse.Namespace) -> dict[str, Any]:
             args.annotations if args.split == "validation" else args.events
         )
         assert target_annotations is not None
+        target_sha256_before = sha256_file(target_annotations) if retain_action_logits else None
         events = load_events(
             target_annotations,
             split=args.split,
@@ -378,6 +403,7 @@ def evaluate_checkpoint(args: argparse.Namespace) -> dict[str, Any]:
             noun_prior=noun_prior,
             bf16=bool(training_configuration["bf16"]),
             world_size=context.world_size,
+            retain_action_logits=retain_action_logits,
         )
 
         del model
@@ -385,6 +411,8 @@ def evaluate_checkpoint(args: argparse.Namespace) -> dict[str, Any]:
         if context.is_main:
             print("Reloading checkpoint for independent inference pass 2/2...", flush=True)
         reloaded_checkpoint = load_evaluation_checkpoint(args.checkpoint)
+        if tuple(map(tuple, reloaded_checkpoint["action_vocabulary"])) != auxiliary_vocabulary:
+            raise ValueError("independent reload changed ordered action vocabulary")
         reloaded_head = build_head_from_checkpoint(
             reloaded_checkpoint, embed_dim=backbone.embed_dim
         ).to(context.device)
@@ -401,6 +429,7 @@ def evaluate_checkpoint(args: argparse.Namespace) -> dict[str, Any]:
             noun_prior=noun_prior,
             bf16=bool(training_configuration["bf16"]),
             world_size=context.world_size,
+            retain_action_logits=retain_action_logits,
         )
         assert_reloaded_predictions_equal(first, second)
         if context.is_main:
@@ -464,6 +493,16 @@ def evaluate_checkpoint(args: argparse.Namespace) -> dict[str, Any]:
                 "primary_action_source": "primary_verb_and_noun_heads",
             }
             predictions_path = args.output_dir / "predictions.pt"
+            if retain_action_logits:
+                if (sha256_file(args.metadata) != inference_inputs["timing_manifest_sha256"]
+                        or sha256_file(args.backbone_config) != inference_inputs["backbone_config_sha256"]
+                        or target_sha256 != target_sha256_before
+                        or any(sha256_file(path) != verified["split_hashes"][key] for key, path in (
+                            ("annotations", args.annotations), ("train_split", args.train_split),
+                            ("validation_split", args.validation_split)))):
+                    raise ValueError("inference inputs changed during evaluation")
+                run_metadata.update(schema_version=2, inference_inputs=inference_inputs,
+                                    action_retention=action_retention_metadata(auxiliary_vocabulary, events))
             metrics_path = args.output_dir / "metrics.json"
             save_predictions_atomic(
                 predictions_path, predictions, run_metadata
