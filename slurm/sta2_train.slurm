@@ -111,7 +111,12 @@ if bf16:
             assert torch.cuda.is_bf16_supported(), f"GPU {i} does not support BF16"
 print("GPUs:", expected, names)
 print("Training precision:", "bf16" if bf16 else "fp32")
-print("Required accumulation for global batch 16, microbatch 1:", 16 // expected)
+training = config["training"]
+denominator = int(training["microbatch_size"]) * expected
+effective_batch = int(training["effective_global_batch_size"])
+assert effective_batch > 0 and denominator > 0 and effective_batch % denominator == 0, "Invalid effective batch / microbatch / GPU count"
+print("Effective global batch:", effective_batch, "microbatch per GPU:", training["microbatch_size"])
+print("Required accumulation steps:", effective_batch // denominator)
 PY
 
 printf 'Git commit: %s\n' "$(git rev-parse HEAD)"

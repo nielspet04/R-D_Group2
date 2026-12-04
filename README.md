@@ -39,6 +39,11 @@ recreatable from committed code and configuration.
 Presentation decks, assets, archives, and speaker notes stay local in
 `presentation/` and are excluded from Git.
 
+The final Group 2 poster package lives locally in `presentation/poster/`.
+See the [poster and pipeline reproduction guide](docs/poster_reproduction.md)
+for evidence sources, actual AR/STA2 module locations, pretrained and team-weight
+availability, and the offline HTML/SVG-to-PDF workflow.
+
 ## Environment setup
 
 From the project root:
