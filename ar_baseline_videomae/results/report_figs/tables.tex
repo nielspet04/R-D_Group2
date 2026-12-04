@@ -1,0 +1,33 @@
+\begin{table}[t]
+\centering
+\caption{Action recognition on our validation split (7,450 clips, unseen participants). Top-1 / Top-5 accuracy (\%).}
+\label{tab:main}
+\small
+\begin{tabular}{lrrrrrrr}
+\toprule
+Run & Verb@1 & Noun@1 & Action@1 & dAction@1 & Verb@5 & Noun@5 & Action@5 \\
+\midrule
+Baseline & 58.4 & 38.3 & 28.4 & +0.00 & 83.8 & 62.7 & 46.6 \\
+Attention pooling & 59.0 & 39.0 & 29.0 & +0.62 & \textbf{84.1} & \textbf{64.2} & \textbf{47.8} \\
+Strong aug + mixup & \textbf{59.1} & \textbf{39.6} & \textbf{29.6} & +1.26 & 83.9 & 63.6 & 47.6 \\
+Long-tail loss (tau=1) & 25.8 & 27.1 & 12.4 & -16.01 & 37.8 & 42.3 & 18.4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Accuracy (\%) by training-set frequency of the true class (frequent: $\geq$100 training clips, middle: 10--99, rare: $<$10) and mean per-class recall (classes with $\geq$5 validation clips).}
+\label{tab:buckets}
+\small
+\begin{tabular}{lrrrrrrrr}
+\toprule
+Run & Verb freq & Verb mid & Verb rare & Noun freq & Noun mid & Noun rare & Verb mean-class recall & Noun mean-class recall \\
+\midrule
+Baseline & 60.6 & 3.4 & 0.0 & 42.0 & 12.0 & 0.0 & 23.2 & 20.5 \\
+Attention pooling & 61.3 & 3.4 & 0.0 & 42.6 & 14.0 & 0.0 & 22.7 & 20.7 \\
+Strong aug + mixup & \textbf{61.3} & 5.3 & 0.0 & \textbf{43.6} & 10.2 & 0.0 & 24.2 & \textbf{21.2} \\
+Long-tail loss (tau=1) & 25.9 & \textbf{25.2} & \textbf{4.2} & 28.6 & \textbf{18.7} & \textbf{6.5} & \textbf{24.6} & 17.4 \\
+\bottomrule
+\end{tabular}
+\end{table}
