@@ -11,17 +11,22 @@ two video-understanding tasks on EPIC-KITCHENS-100:
 
 ```text
 .
+|-- ar_baseline_videomae/   # Action-recognition model, scripts, and run reports
 |-- data/
 |   |-- raw/               # Original EPIC-KITCHENS data; never edit in place
 |   `-- processed/         # Reproducible derived data and metadata
 |-- docs/
 |   `-- reference/         # Course brief, dataset guide, and lecture slides
+|-- monitoring/            # Local and hosted training dashboard
 |-- notebooks/             # Exploration, prototyping, and visualisation
 |-- results/
 |   |-- figures/           # Generated plots and figures
 |   `-- tables/            # Generated result tables
 |-- scripts/               # Standalone entry points and pipelines
+|-- slurm/                 # VSC job launchers
 |-- src/                   # Reusable, testable Python code
+|-- supabase/              # Hosted dashboard API and database migrations
+|-- tests/                 # Python and hosted dashboard checks
 |-- .gitignore
 |-- README.md
 `-- requirements.txt
@@ -30,6 +35,9 @@ two video-understanding tasks on EPIC-KITCHENS-100:
 Keep raw data immutable. Put reusable logic in `src/`, then import it from
 notebooks or scripts. Generated outputs belong in `results/` and should be
 recreatable from committed code and configuration.
+
+Presentation decks, assets, archives, and speaker notes stay local in
+`presentation/` and are excluded from Git.
 
 ## Environment setup
 

@@ -48,11 +48,23 @@ submission/
 *.pdf
 !docs/reference/*.pdf
 
+# Presentations are kept locally, outside version control
+/presentation/
+/presentations/
+/docs/milestones_1_to_10_presentation_notes.md
+*.ppt
+*.pptx
+*.key
+
 # Operating-system and editor files
 .DS_Store
 .vscode/
 .idea/
+.codex_tmp/
+.backups/
 
+# Incomplete vendor copies
+/src/sta2/vendor/*.partial-*/
 
 # Slurm logs
 logs/
