@@ -11,6 +11,8 @@
 #SBATCH --time=04:00:00
 #SBATCH --output=logs/sta2-actions-h100-62771307-%j.out
 set -euo pipefail
+# Quote/preflight only: bash scripts/prepare_sta2_actions.sh 04:00:00 h100
+# Submit this wrapper after the budget check and removal of pending duplicates.
 cd /data/leuven/397/vsc39706/R-D_Group2
 export STA2_ACTION_CLUSTER_MODULE=cluster/wice/gpu_h100
 export STA2_ACTION_GPUS=1
