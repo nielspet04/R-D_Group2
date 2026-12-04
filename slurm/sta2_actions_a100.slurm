@@ -18,7 +18,7 @@ case "$STA2_ACTION_GPUS" in
   1|2) ;;
   *) printf 'STA2_ACTION_GPUS must be 1 or 2\n' >&2; exit 2 ;;
 esac
-STA2_PYTHON=/data/leuven/397/vsc39706/conda_envs/rd_sta2/bin/python
+STA2_PYTHON="${STA2_ACTION_PYTHON:-/data/leuven/397/vsc39706/conda_envs/rd_sta2/bin/python}"
 experiment=results/sta2/action-scores-62771307
 quote_file="${STA2_ACTION_QUOTE_FILE:-$experiment/preparation/quote.txt}"
 test -s "$quote_file"

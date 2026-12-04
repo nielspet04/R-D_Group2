@@ -115,6 +115,61 @@ A100 or H100 copy is pending/running, the matching command is
 requesting a quote. Follow any existing running copy; do not launch both variants.
 Node states alone do not predict the start time or inference runtime.
 
+### One-B200 Mindwell alternative
+
+`slurm/sta2_actions_b200.slurm` requests one B200 on Mindwell, 16 CPUs,
+128000 MB and four hours. It shares the frozen two-pass validation workflow,
+including the inference lock and independent reload verification. Transfer this
+wrapper and the updated A100 helper together; no push is required by this step.
+The A100 and H100 defaults are unchanged.
+
+Before loading the backbone, the wrapper checks input visibility on the allocated
+compute node and executes small BF16 matrix multiplication and attention kernels.
+An incompatible PyTorch/CUDA build fails immediately; it does not install software
+or change precision. A separate compatible environment can be selected with
+`export STA2_ACTION_PYTHON=/actual/compatible/environment/bin/python` before
+submission. Do not replace Niels's environment. This environment still needs all
+project dependencies. Login-node path checks alone cannot prove compute access.
+
+Mindwell uses `gpu_b200`; see the [VSC Mindwell guide](https://docs.vscentrum.be/leuven/mindwell_quick_start.html).
+Its preferred scratch filesystem differs from wICE; see the
+[VSC filesystem guide](https://docs.vscentrum.be/leuven/tier2_hardware/parallel_filesystems.html).
+This launcher keeps the original audited input paths. If unavailable, it stops;
+relocating inputs requires updating and rerunning the provenance preflight.
+
+On VSC, refresh CPU preflight and record a live quote for the actual wrapper:
+
+```bash
+cd /data/leuven/397/vsc39706/R-D_Group2
+set -o pipefail
+mkdir -p results/sta2/action-scores-62771307/preparation logs
+bash -n slurm/sta2_actions_b200.slurm
+/data/leuven/397/vsc39706/conda_envs/rd_sta2/bin/python scripts/compare_sta2_actions.py --discover \
+  | tee results/sta2/action-scores-62771307/preparation/preflight.log
+sam-balance | tee results/sta2/action-scores-62771307/preparation/balance.txt
+sam-quote sbatch slurm/sta2_actions_b200.slurm \
+  | tee results/sta2/action-scores-62771307/preparation/quote-b200.txt
+squeue -M wice,mindwell -u "$USER" -o '%i %j %P %T %R'
+```
+
+If preflight finds a reusable artifact, compare it on CPU instead. Check the live
+quote against the remaining campaign and inference budgets. Before submitting,
+confirm no other copy is running and cancel any pending replacement target (for
+example A100 job 63019162), then verify cancellation. This documentation does not
+cancel or submit anything. Only after these checks, submit once:
+
+```bash
+sbatch slurm/sta2_actions_b200.slurm
+```
+
+Monitor with `squeue -M mindwell -j "$J"` and
+`tail -n 40 "logs/sta2-actions-b200-62771307-$J.out"`. Require the B200 smoke-test
+PASS as well as the normal independent reload PASS, 7,450 events and successful
+job completion. Output paths and the CPU comparison command below are unchanged.
+The 4 December resource-override quote was 116,640 credits; refresh the quote for
+the actual wrapper before submission. No B200 runtime or model result is measured
+locally.
+
 ## 3. Compare on CPU
 
 For a new inference job, with `J` set to its actual ID:
