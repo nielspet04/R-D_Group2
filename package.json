@@ -7,6 +7,7 @@
     "test:db": "node tests/hosted/database.test.mjs",
     "test:projects": "node tests/hosted/projects.test.mjs && node tests/hosted/auth.test.mjs",
     "test:scheduler": "node tests/hosted/scheduler-view.test.mjs && node tests/hosted/scheduler-database.test.mjs",
+    "test:logs": "node tests/hosted/logs.test.mjs",
     "test:contracts": "deno test supabase/functions/_shared/contracts_test.ts"
   },
   "dependencies": {

@@ -13,7 +13,7 @@
 set -euo pipefail
 module load cluster/wice/batch
 source "$VSC_DATA/miniconda3/etc/profile.d/conda.sh"
-conda activate "$VSC_DATA/conda_envs/rd_sta2"
+conda activate "$VSC_DATA/miniconda3/envs/rd_sta2"
 cd "${STA2_PROJECT_DIR:-$VSC_DATA/R-D_Group2}"
 if [[ -f "$HOME/.config/rd-dashboard/env" ]]; then
     source "$HOME/.config/rd-dashboard/env"

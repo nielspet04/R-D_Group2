@@ -15,6 +15,7 @@ from src.monitoring.api_transport import configuration,post,UploadError
 from src.run_monitor import RunMonitor
 from scripts.monitor_upload import upload_once
 from scripts.monitor_backfill import prepare
+from src.monitoring.logs import queue_log
 
 
 class ApiTests(unittest.TestCase):
@@ -36,6 +37,12 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(identifier('old'),identifier('old'))
         config=public_config({'seed':42,'api_key':'SECRET','path':'/data/private','nested':{'token':'secret','model':'gru'},'file':'C:\\private'})
         self.assertEqual(config,{'seed':42,'nested':{'model':'gru'},'file':'[local path]'})
+
+    def test_log_contract_limits_utf8_bytes(self):
+        new_event('experiment','attempt',1,'log_tail',{'text':'λ'*8000})
+        for text in ('x'*16001,'λ'*8001):
+            with self.assertRaises(ValueError):
+                new_event('experiment','attempt',1,'log_tail',{'text':text})
 
     def test_event_immutable_across_worker_restart(self):
         event=self.outbox.append('experiment_registered',{'model':'gru'})
@@ -141,6 +148,50 @@ class ApiTests(unittest.TestCase):
         retried=Outbox(directory).batch()['events']
         self.assertEqual([e['event_id'] for e in retried],[e['event_id'] for e in events])
         self.assertEqual(retried[-1]['payload'],payload)
+
+    def test_log_snapshots_are_bounded_changed_only_and_replayable(self):
+        (self.root/'logs').mkdir()
+        log=self.root/'logs/sta2-compact-a100-timing-123.out'
+        log.write_text('λ'*20000+'\n')
+        self.assertTrue(queue_log(self.outbox,self.root,'123'))
+        event=self.outbox.batch()['events'][0]
+        self.assertEqual(event['kind'],'log_tail')
+        self.assertLessEqual(len(event['payload']['text'].encode('utf-8')),16000)
+        self.assertFalse(queue_log(self.outbox,self.root,'123'))
+        with patch('scripts.monitor_upload.post',side_effect=UploadError('unreachable',True)):
+            with self.assertRaises(UploadError):
+                upload_once(self.outbox)
+        self.assertEqual(self.outbox.batch()['events'],[event])
+        log.write_text('epoch 1\n')
+        self.assertTrue(queue_log(self.outbox,self.root,'123'))
+        self.assertEqual(self.outbox.batch()['events'][-1]['payload']['text'],'epoch 1\n')
+
+    def test_log_import_before_first_epoch_uses_same_identity_when_history_arrives(self):
+        run=self.root/'results/sta2/compact-a100-123'
+        run.mkdir(parents=True)
+        (self.root/'logs').mkdir()
+        (self.root/'logs/sta2-compact-a100-timing-123.out').write_text('initializing\n')
+        with patch('scripts.monitor_backfill.__file__',str(self.root/'scripts/monitor_backfill.py')):
+            directory,count=prepare(run,job_id='123')
+            self.assertEqual(count,0)
+            before=Outbox(directory).batch()['events']
+            self.assertEqual(before[-1]['kind'],'log_tail')
+            (run/'history.json').write_text('[{"epoch":1,"action_mt5r":0.1}]')
+            (run/'run-manifest-123.json').write_text('{}')
+            prepare(run,job_id='123')
+        events=Outbox(directory).batch()['events']
+        self.assertEqual({e['attempt_id'] for e in events},{before[0]['attempt_id']})
+        self.assertEqual(events[-1]['kind'],'epoch_committed')
+        self.assertFalse(any(e['kind']=='training_finished' for e in events))
+
+    def test_compaction_preserves_latest_log_during_an_outage(self):
+        self.outbox.append('log_tail',{'text':'old'})
+        latest=self.outbox.append('log_tail',{'text':'latest'})
+        self.outbox.append('training_finished',{'completion_reason':'finished'})
+        self.outbox.compact(budget=1)
+        events=self.outbox.batch()['events']
+        self.assertEqual(events[0],latest)
+        self.assertEqual(events[1]['kind'],'training_finished')
 
 
 if __name__=='__main__':

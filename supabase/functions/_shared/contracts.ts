@@ -11,6 +11,7 @@ export function validateEvent(input:unknown):Event {
   const fields=(schema.fields as Record<string,string[]>)[e.kind];
   if(!fields||!object(e.payload)||Object.keys(e.payload).some(k=>!fields.includes(k)))throw Error('invalid_fields');
   const p=e.payload;
+  if(e.kind==='log_tail'&&(typeof p.text!=='string'||new TextEncoder().encode(p.text).length>16000||p.text.includes('\u0000')))throw Error('invalid_log');
   if(e.kind==='experiment_registered'&&(typeof p.model!=='string'||!p.model||p.model.length>100))throw Error('model_required');
   if(e.kind==='epoch_committed'&&(!integer(p.epoch)||(p.epoch as number)<1||p.history_revision!==e.attempt_id))throw Error('invalid_epoch');
   if(e.kind==='resume_confirmed'&&(!uuid(p.parent_attempt_id)||!integer(p.cutoff)||(p.cutoff as number)<0))throw Error('invalid_resume');

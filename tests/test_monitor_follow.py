@@ -34,6 +34,13 @@ class FollowTests(unittest.TestCase):
         self.assertEqual(follow.follow('run', '123', 'wice', 300, 1), 1)
         upload.assert_not_called()
 
+    @patch.object(follow.subprocess, 'run')
+    def test_follower_supplies_job_id_before_first_epoch(self, run):
+        run.return_value=subprocess.CompletedProcess([],0,'','')
+        self.assertTrue(follow.upload_history('results/sta2/compact-a100-123','123'))
+        command=run.call_args.args[0]
+        self.assertEqual(command[-2:],['--job-id','123'])
+
 
 if __name__ == '__main__':
     unittest.main()

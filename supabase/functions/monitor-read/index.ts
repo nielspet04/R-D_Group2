@@ -34,7 +34,11 @@ serve(async req=>{
   const telemetry=path.match(/^\/v1\/attempts\/([^/]+)\/(telemetry|log)$/);
   if(telemetry){
     const id=telemetry[1];if(!uuid(id))throw new Failure('invalid_id');
-    if(telemetry[2]==='log')return reply({available:false,reason:'Cloud log upload is disabled; inspect original VSC logs.'});
+    if(telemetry[2]==='log'){
+      const rows=await db(`attempts?project_id=eq.${project}&id=eq.${id}&select=log_tail,log_observed_at`,'GET',undefined,identity.jwt);
+      if(!rows.length)throw new Failure('not_found',404);
+      return reply({available:rows[0].log_tail!==null,text:rows[0].log_tail,observed_at:rows[0].log_observed_at});
+    }
     const resolution=url.searchParams.get('resolution')||'raw';
     if(!['raw','hourly'].includes(resolution))throw new Failure('invalid_resolution');
     const rows=await db(`${resolution==='raw'?'telemetry_samples':'telemetry_hourly'}?project_id=eq.${project}&attempt_id=eq.${id}&order=${resolution==='raw'?'observed_at':'hour'}.desc&limit=300`,'GET',undefined,identity.jwt);

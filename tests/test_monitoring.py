@@ -8,7 +8,7 @@ from unittest.mock import patch
 from argparse import Namespace
 
 from scripts.dashboard import Collector, ingest, read_data
-from scripts.monitor_snapshot import collect
+from scripts.monitor_snapshot import collect, find_log
 from scripts import submit_monitored
 from src.run_monitor import RunMonitor
 
@@ -98,6 +98,36 @@ class MonitoringTests(unittest.TestCase):
             with patch("scripts.monitor_snapshot.subprocess.run", side_effect=OSError("not installed")):
                 result = collect(Path(temporary))
             self.assertEqual(len(result["errors"]), 2)
+
+    def test_compact_timing_log_is_found_and_refreshes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            run = root / 'results/sta2/compact-a100-62936500'
+            run.mkdir(parents=True)
+            (run / 'run-manifest-62936500.json').write_text('{}')
+            (root / 'logs').mkdir()
+            log = root / 'logs/sta2-compact-a100-timing-62936500.out'
+            log.write_text('loading checkpoint\n')
+            (root / 'logs/sta2-compact-a100-timing-63019721.out').write_text('wrong job')
+            with patch('scripts.monitor_snapshot.subprocess.run', side_effect=OSError()):
+                self.assertEqual(collect(root)['runs'][0]['log_tail'], 'loading checkpoint\n')
+                with log.open('a') as stream:
+                    stream.write('epoch 1\n')
+                self.assertTrue(collect(root)['runs'][0]['log_tail'].endswith('epoch 1\n'))
+
+    def test_log_resolution_handles_relative_paths_and_blocks_outside_symlinks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            root = base / 'project'
+            (root / 'logs').mkdir(parents=True)
+            log = root / 'logs/custom.out'
+            log.write_text('test')
+            self.assertEqual(find_log(root, '123', 'logs/custom.out'), log.resolve())
+            outside = base / 'private.out'
+            outside.write_text('private')
+            (root / 'logs/sta2-train-123.out').symlink_to(outside)
+            self.assertIsNone(find_log(root, '123'))
+            self.assertIsNone(find_log(root, '*'))
 
     def test_telemetry_failure_does_not_escape_and_context_preserves_error(self):
         monitor = RunMonitor()

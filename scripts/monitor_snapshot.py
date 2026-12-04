@@ -8,6 +8,7 @@ import io
 import getpass
 import json
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
@@ -36,7 +37,7 @@ def tail(path, limit=16000):
             stream.seek(0, 2)
             size = stream.tell()
             stream.seek(max(0, size - limit))
-            return stream.read(limit).decode("utf-8", errors="replace")
+            return stream.read(limit).decode("utf-8", errors="ignore")
     except OSError:
         return ""
 
@@ -51,6 +52,21 @@ def scheduler_time(value):
         return stamp.replace(tzinfo=stamp.tzinfo or timezone.utc).astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
     except (ValueError, TypeError, AttributeError):
         return None
+
+
+def find_log(root, job_id, log_path=None, job_name=None):
+    """Resolve only this job's log, including compact/timing launchers."""
+    root = root.resolve()
+    candidates = []
+    if log_path:
+        explicit = Path(log_path)
+        candidates.append(explicit if explicit.is_absolute() else root / explicit)
+    if re.fullmatch(r"[0-9]+(?:_[0-9]+)?", str(job_id)):
+        if job_name and re.fullmatch(r"[\w.-]+", job_name):
+            candidates.append(root / 'logs' / f'{job_name}-{job_id}.out')
+        candidates.extend(sorted((root / 'logs').glob(f'*-{job_id}.out'),
+                                 key=lambda p:p.stat().st_mtime, reverse=True))
+    return next((p for p in candidates if p.resolve().is_relative_to(root) and p.is_file()), None)
 
 
 def collect_scheduler(cluster="wice", days=7):
@@ -110,6 +126,7 @@ def collect_scheduler(cluster="wice", days=7):
 def collect(root, cluster="wice", days=7):
     snapshot = collect_scheduler(cluster, days)
     errors = snapshot['errors']
+    jobs = {str(job['job_id']): job for job in snapshot['jobs']}
     runs = []
     paths = list((root / 'results/runs').glob('*/run.json'))
     paths += [p.parent.parent / 'history.json' for p in (root / 'results/runs').glob('*/monitoring/experiment.json')]
@@ -168,12 +185,11 @@ def collect(root, cluster="wice", days=7):
                 tracking = read_json(attempt_paths[-1].parent / 'tracking-status.json')
                 if tracking:
                     run['wandb'] = tracking
-            log = Path(run.get('log_path') or root / 'missing')
-            if sta2 and run.get('job_id'):
-                candidates = [root / 'logs' / f"{prefix}-{run['job_id']}.out" for prefix in ('sta2-full-h100','sta2-train')]
-                log = next((p for p in candidates if p.exists()), log)
-            if log.resolve().is_relative_to(root.resolve()) and log.exists():
+            log = find_log(root, run.get('job_id'), run.get('log_path'),
+                           jobs.get(str(run.get('job_id')), {}).get('name'))
+            if log:
                 run['log_tail'] = tail(log)
+                run['log_observed_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(log.stat().st_mtime))
             if sum(len(json.dumps(r)) for r in runs) + len(json.dumps(run)) > 30*1024*1024:
                 errors.append('Snapshot size budget reached; remaining runs deferred')
                 break

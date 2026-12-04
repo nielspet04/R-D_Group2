@@ -139,6 +139,102 @@ export RND_MONITOR_UPLOAD_KEY_FILE="$HOME/.config/rd-dashboard/upload-key"
 
 Only the path is exported. The key is read by the uploader from its file. Revoking a key in the website stops future uploads using it but preserves collected results. Keys currently expire after 180 days; issue a replacement privately when needed.
 
+### Niels: configure the existing key on VSC
+
+If you have the raw training-uploader token rather than a transferred file,
+enter it at a hidden Bash prompt on VSC. Do not put the token in command text,
+Git, chat or a batch script. The following stores it privately outside the repo:
+
+```bash
+mkdir -p "$HOME/.config/rd-dashboard"
+chmod 700 "$HOME/.config/rd-dashboard"
+read -rsp "Paste uploader key (hidden), then Enter: " rnd_upload_key
+printf '\n'
+(umask 077; printf '%s\n' "$rnd_upload_key" > "$HOME/.config/rd-dashboard/upload-key")
+unset rnd_upload_key
+chmod 600 "$HOME/.config/rd-dashboard/upload-key"
+```
+
+Run the `read` line first, paste only the token at its prompt and press Enter,
+then run the remaining lines. For a downloaded key file, transfer it privately
+and use the file directly instead. The file must contain only the raw token.
+
+Create the reusable non-secret environment file:
+
+```bash
+cat > "$HOME/.config/rd-dashboard/env" <<'ENV'
+export RND_MONITOR_API_URL="https://kdhaypsvbagfsxhgzqmu.supabase.co/functions/v1/monitor-ingest"
+export RND_MONITOR_UPLOAD_KEY_FILE="$HOME/.config/rd-dashboard/upload-key"
+ENV
+chmod 600 "$HOME/.config/rd-dashboard/env"
+source "$HOME/.config/rd-dashboard/env"
+cd "$VSC_DATA/R-D_Group2"
+"$VSC_DATA/miniconda3/envs/rd_sta2/bin/python" scripts/monitor_upload.py --probe
+```
+
+Success is `API authentication and database connection succeeded.` This checks
+the current host only. Source this env file before future compact submissions
+with `sbatch --export=ALL` to enable the trainer's integrated uploader.
+
+Already-submitted job **62936500** cannot inherit settings exported later.
+Do not restart it for monitoring. Once its run directory exists, the optional
+finite CPU helper can upload log tails and import completed epochs every minute:
+
+```bash
+mkdir -p logs
+sbatch --export=ALL slurm/monitor_follow.slurm \
+    --job-id 62936500 --run-dir results/sta2/compact-a100-62936500
+```
+
+The helper requests one CPU, 1 GB and up to 12 hours, no GPU. It may queue and
+adds a separate CPU charge. Its Conda path was corrected to
+`$VSC_DATA/miniconda3/envs/rd_sta2`; transfer that updated launcher first.
+Check `logs/dashboard-upload-HELPER_JOB_ID.out` for the compute-node probe.
+The helper can send log snapshots before the first epoch; scientific metrics appear only when the trainer saves history. If the
+training job already ended, use the one-shot `monitor_backfill.py --run-dir
+results/sta2/compact-a100-62936500 --upload` instead of starting a follower.
+Dashboard project membership is separate from possession of an uploader key.
+
+### Deploy the live-log update
+
+The hosted Slurm panel now reads a bounded 16,000-byte log snapshot per attempt.
+Existing deployments need all three parts of this update before starting the new
+uploader, in this order:
+
+1. In the existing Supabase project's SQL Editor, run
+   `supabase/migrations/202612010001_log_tails.sql` once. Existing training results
+   and project-member access rules are retained.
+2. From the development checkout, sign in with `npx supabase login` if necessary,
+   then deploy the updated functions:
+
+   ```bash
+   npx supabase functions deploy monitor-ingest monitor-read --remote=kdhaypsvbagfsxhgzqmu --use-api --yes
+   ```
+
+3. Build using your existing public configuration and deploy `dist/` to the
+   existing Cloudflare Pages project as in step 3:
+
+   ```bash
+   MONITOR_PUBLIC_CONFIG=configs/monitoring-hosted.local.json npm run build
+   ```
+
+4. Transfer the updated Python monitoring files to VSC. For a job already running
+   without the integrated uploader, use the CPU follower from step 5 (only one
+   follower per run). A newly started trainer sends log snapshots through its
+   existing uploader automatically; the training process polls every 30 seconds
+   and the upload worker sends roughly every minute. The browser refreshes every
+   30 seconds. An unchanged log does not generate another upload.
+
+The panel shows the file's last modification time and follows the newest lines
+while you are at the bottom. Scrolling up keeps your reading position. Log text
+is displayed literally, including any HTML-like text. Missing or temporarily
+unavailable log snapshots do not prevent metrics from loading.
+
+This checkout's tests verified the new migration and upload pipeline locally.
+Applying it to the live website requires a signed-in Supabase/Cloudflare session;
+updating this repository alone does not deploy the hosted dashboard. No GPU job
+needs to be restarted for this monitoring update.
+
 ## 6. Update the VSC code and check connectivity
 
 Use Git to update the VSC checkout. Commit or otherwise preserve any local code edits first. The update includes the monitoring hooks and preserves the newer STA2 final-training support. The private key stays at `~/.config/rd-dashboard/upload-key`, outside the repository. Do not reset/clean the checkout or replace training output.
@@ -187,9 +283,9 @@ Job-reported progress and actual scheduler state are separate. A missing final h
 
 An already-running Python process cannot acquire newly exported settings. For
 such a job, `slurm/monitor_follow.slurm` runs a separate finite CPU batch helper,
-with no GPU request and no interactive session. It imports saved completed epochs
-every five minutes using the same stable import identity. It does not publish
-within-epoch progress, heartbeats or scheduler state, and never reports job success
+with no GPU request and no interactive session. It sends changed log tails and imports saved completed epochs
+every minute using the same stable import identity, including before the first saved epoch. It does not publish
+within-epoch metrics, heartbeats or scheduler state, and never reports job success
 from a missing queue entry. Native history/checkpoint files are unchanged.
 
 From VSC Bash after pulling this branch and configuring the endpoint/key path:
@@ -310,6 +406,7 @@ python -m unittest discover -s tests -p 'test_monitor*.py' -v
 npm.cmd run test:db
 npm.cmd run test:projects
 npm.cmd run test:scheduler
+npm.cmd run test:logs
 npm.cmd run test:contracts
 deno check supabase/functions/monitor-ingest/index.ts supabase/functions/monitor-read/index.ts supabase/functions/monitor-admin/index.ts
 npm.cmd run build

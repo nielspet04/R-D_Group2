@@ -102,10 +102,14 @@ class Outbox:
         total = sum(p.stat().st_size for p in paths)
         if total <= budget:
             return
+        latest_log = next((p for p in reversed(paths)
+                           if json.loads(p.read_text(encoding='utf-8'))['kind']=='log_tail'), None)
         # Preserve lifecycle and epochs; remove only superseded queued telemetry.
         for path in paths[:-1]:
+            if path == latest_log:
+                continue
             event = json.loads(path.read_text(encoding='utf-8'))
-            if event['kind'] in ('heartbeat','progress'):
+            if event['kind'] in ('heartbeat','progress','log_tail'):
                 size = path.stat().st_size
                 path.unlink()
                 total -= size

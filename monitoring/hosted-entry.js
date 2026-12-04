@@ -22,7 +22,12 @@ async function fullRun(id){
   const run=await call('monitor-read','experiments/'+encodeURIComponent(id));
   const history=[];let cursor=0;
   do{const page=await call('monitor-read',`experiments/${id}/epochs?cursor=${cursor}&revision=${run.history_revision||''}`);history.push(...page.items);cursor=page.next_cursor;if(history.length>10000)throw Error('History is too large for this view; use an export.')}while(cursor!==null);
-  run.history=history;return run;
+  run.history=history;
+  if(run.attempt_id){
+    try{const log=await call('monitor-read',`attempts/${run.attempt_id}/log`);run.log_tail=log.available?log.text:null;run.log_observed_at=log.observed_at;run.log_message=log.available?null:'Waiting for the VSC uploader to send a log snapshot.'}
+    catch{run.log_message='Log snapshot unavailable. Retrying on the next refresh.'}
+  }
+  return run;
 }
 window.monitorSource={mode:'hosted',ready:null,async request(path){
   await this.ready;

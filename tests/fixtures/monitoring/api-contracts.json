@@ -133,6 +133,17 @@
           }
         }
       }
+    },
+    {
+      "event_id": "5b4a9d8b-da7e-4890-bf4c-0ee4dc24d625",
+      "experiment_id": "51b4e4d7-edb3-52ca-8677-fd8f33e0f500",
+      "attempt_id": "6d2c244a-2cd0-5907-b869-55d4448c4289",
+      "sequence": 1,
+      "kind": "log_tail",
+      "observed_at": "2026-11-19T10:00:00Z",
+      "payload": {
+        "text": "epoch 1\n<script>plain log text</script> \u03bb"
+      }
     }
   ],
   "invalid": [
@@ -404,6 +415,37 @@
             "complete": true
           }
         }
+      }
+    },
+    {
+      "event_id": "5b4a9d8b-da7e-4890-bf4c-0ee4dc24d625",
+      "experiment_id": "51b4e4d7-edb3-52ca-8677-fd8f33e0f500",
+      "attempt_id": "6d2c244a-2cd0-5907-b869-55d4448c4289",
+      "sequence": 1,
+      "kind": "log_tail",
+      "observed_at": "2026-11-19T10:00:00Z",
+      "payload": {}
+    },
+    {
+      "event_id": "5b4a9d8b-da7e-4890-bf4c-0ee4dc24d625",
+      "experiment_id": "51b4e4d7-edb3-52ca-8677-fd8f33e0f500",
+      "attempt_id": "6d2c244a-2cd0-5907-b869-55d4448c4289",
+      "sequence": 1,
+      "kind": "log_tail",
+      "observed_at": "2026-11-19T10:00:00Z",
+      "payload": {
+        "text": null
+      }
+    },
+    {
+      "event_id": "5b4a9d8b-da7e-4890-bf4c-0ee4dc24d625",
+      "experiment_id": "51b4e4d7-edb3-52ca-8677-fd8f33e0f500",
+      "attempt_id": "6d2c244a-2cd0-5907-b869-55d4448c4289",
+      "sequence": 1,
+      "kind": "log_tail",
+      "observed_at": "2026-11-19T10:00:00Z",
+      "payload": {
+        "text": "nul\u0000"
       }
     }
   ]

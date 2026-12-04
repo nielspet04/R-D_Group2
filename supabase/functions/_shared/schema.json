@@ -33,6 +33,7 @@
       "phase",
       "progress_at"
     ],
+    "log_tail": ["text"],
     "epoch_committed": [
       "action_mt5r",
       "best_action_mt5r",

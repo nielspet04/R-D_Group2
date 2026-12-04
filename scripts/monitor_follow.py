@@ -1,4 +1,4 @@
-"""Upload saved epochs for an existing job from a finite CPU batch allocation."""
+"""Upload log tails and saved epochs from a finite CPU batch allocation."""
 import argparse
 import getpass
 from pathlib import Path
@@ -26,13 +26,14 @@ def job_active(job_id, cluster):
     return job_id in result.stdout.split()
 
 
-def upload_history(directory):
+def upload_history(directory, job_id=None):
     # Reuse the stable import identity and durable retry outbox. A partial
     # history write or network outage is retried on the next poll.
     try:
         result = subprocess.run(
             [sys.executable, str(ROOT / 'scripts/monitor_backfill.py'),
-             '--run-dir', str(directory), '--upload'], timeout=120,
+             '--run-dir', str(directory), '--upload'] +
+            (['--job-id', job_id] if job_id else []), timeout=120,
         )
         return result.returncode == 0
     except (OSError, subprocess.SubprocessError) as error:
@@ -45,7 +46,7 @@ def follow(directory, job_id, cluster, interval, max_hours):
     final_successes = 0
     while time.monotonic() < deadline:
         active = job_active(job_id, cluster)
-        uploaded = upload_history(directory)
+        uploaded = upload_history(directory, job_id)
         print(f'job={job_id} queued={active} upload_ok={uploaded}', flush=True)
         # Two successful final reads handle a history file being replaced near
         # job exit. Never synthesize training success or scheduler events.
@@ -63,7 +64,7 @@ def main():
     parser.add_argument('--run-dir', required=True, type=Path)
     parser.add_argument('--job-id', required=True)
     parser.add_argument('--cluster', default='wice')
-    parser.add_argument('--interval', default=300, type=int)
+    parser.add_argument('--interval', default=60, type=int)
     parser.add_argument('--max-hours', default=11.9, type=float)
     args = parser.parse_args()
     if not re.fullmatch(r'\d+', args.job_id):
@@ -76,7 +77,7 @@ def main():
     # Fail visibly if the compute host cannot authenticate/reach the API.
     from src.monitoring.api_transport import post
     post({}, 'probe')
-    print('Compute-node API probe succeeded; following completed epochs.', flush=True)
+    print('Compute-node API probe succeeded; following log tails and completed epochs.', flush=True)
     with file_lock(directory / '.monitor-follow.lock', timeout=0):
         return follow(directory, args.job_id, args.cluster, args.interval, args.max_hours)
 

@@ -23,6 +23,7 @@ FIELDS = {
     'resume_confirmed': {'parent_attempt_id', 'cutoff'},
     'heartbeat': {'phase', 'epoch', 'completed_epoch', 'progress_at', 'gpus'},
     'progress': {'phase', 'epoch', 'completed_epoch', 'progress_at'},
+    'log_tail': {'text'},
     'epoch_committed': {'epoch', 'history_revision'} | METRICS,
     'training_finished': {'completion_reason'},
     'training_failed': {'error_code'},
@@ -90,6 +91,9 @@ def validate_event(event):
             raise ValueError('Invalid epoch')
         if payload.get('history_revision') != event['attempt_id']:
             raise ValueError('Revision must identify this attempt')
+    if kind == 'log_tail' and (not isinstance(payload.get('text'),str) or
+                               len(payload['text'].encode('utf-8')) > 16000 or '\x00' in payload['text']):
+        raise ValueError('Invalid log tail')
     if kind == 'resume_confirmed':
         uuid.UUID(payload['parent_attempt_id'])
         if type(payload.get('cutoff')) is not int or payload['cutoff'] < 0:

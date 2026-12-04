@@ -148,6 +148,9 @@ class RunMonitor:
             if self.outbox:
                 values = {key:payload[key] for key in ('phase','epoch','completed_epoch','progress_at','gpus') if key in payload}
                 self.outbox.append('heartbeat',values)
+                from src.monitoring.logs import queue_log
+                queue_log(self.outbox, Path(__file__).resolve().parents[1],
+                          self.metadata.get('job_id'), job_name=os.environ.get('SLURM_JOB_NAME'))
         except Exception as error:
             warnings.warn(f"Monitoring write failed; training continues: {error}")
 
