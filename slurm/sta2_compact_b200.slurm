@@ -73,11 +73,16 @@ esac
 resume_args=()
 timing_args=()
 if [[ -n "${STA2_B200_STOP_AFTER_EPOCH:-}" ]]; then
-    if [[ "$STA2_B200_STOP_AFTER_EPOCH" != 1 || -n "${STA2_B200_RESUME_RUN:-}" ]]; then
-        printf 'The timing run requires a fresh run and stop epoch 1.\n' >&2
+    if [[ ! "$STA2_B200_STOP_AFTER_EPOCH" =~ ^[1-9][0-9]*$ ]]; then
+        printf 'STA2_B200_STOP_AFTER_EPOCH must be a positive absolute epoch.\n' >&2
         exit 2
     fi
-    timing_args=(--stop-after-epoch 1)
+    if [[ ( "$STA2_B200_STOP_AFTER_EPOCH" == 1 && -n "${STA2_B200_RESUME_RUN:-}" ) ||
+          ( "$STA2_B200_STOP_AFTER_EPOCH" != 1 && -z "${STA2_B200_RESUME_RUN:-}" ) ]]; then
+        printf 'Use stop epoch 1 for a fresh timing run, or a later epoch with an explicit B200 resume.\n' >&2
+        exit 2
+    fi
+    timing_args=(--stop-after-epoch "$STA2_B200_STOP_AFTER_EPOCH")
 fi
 if [[ -n "${STA2_B200_RESUME_RUN:-}" ]]; then
     output_dir="$STA2_B200_RESUME_RUN"
