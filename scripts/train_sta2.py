@@ -108,6 +108,10 @@ def parse_args(
     )
     parser.add_argument("--resume", type=Path)
     parser.add_argument(
+        "--early-stopping-patience", type=int,
+        help="Explicit development-run patience override; on resume, permits only this configuration field to change.",
+    )
+    parser.add_argument(
         "--stop-after-epoch", type=int,
         help="Stop after saving this absolute epoch, without changing the learning-rate schedule; useful for a resumable timing run.",
     )
@@ -227,6 +231,16 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         if resolved.get("schema_version") != 1:
             raise ValueError("unsupported STA2 configuration version")
 
+        if args.early_stopping_patience is not None:
+            if args.final_epochs is not None:
+                raise ValueError("early stopping requires development validation")
+            resolved = {
+                **resolved,
+                "training": {
+                    **resolved["training"],
+                    "early_stopping_patience": args.early_stopping_patience,
+                },
+            }
         config = STA2TrainingConfig.from_mapping(
             resolved["training"]
         )
@@ -384,6 +398,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 "accumulation_steps": accumulation_steps(config, context.world_size),
                 "resume": str(args.resume) if args.resume else None,
                 "stop_after_epoch": args.stop_after_epoch,
+                "early_stopping_patience_override": args.early_stopping_patience,
             }
             write_json_atomic(args.output_dir / f"run-manifest-{os.environ.get('SLURM_JOB_ID', 'local')}.json", run_manifest)
             print(json.dumps({"event": "training_setup", **run_manifest}), flush=True)
@@ -449,6 +464,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             resume=args.resume,
             final_epochs=args.final_epochs,
             stop_after_epoch=args.stop_after_epoch,
+            early_stopping_patience_override=args.early_stopping_patience,
         )
     finally:
         close_distributed()

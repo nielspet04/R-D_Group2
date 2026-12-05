@@ -1008,6 +1008,7 @@ def fit(
     resume: Path | None = None,
     final_epochs: int | None = None,
     stop_after_epoch: int | None = None,
+    early_stopping_patience_override: int | None = None,
 ) -> dict[str, Any]:
     """Train, validate, early-stop, checkpoint, and resume at epochs."""
 
@@ -1017,6 +1018,12 @@ def fit(
     start_epoch = 1
     optimizer_step = 0
     final_training = final_epochs is not None
+    if early_stopping_patience_override is not None and (
+        final_training or early_stopping_patience_override <= 0
+        or early_stopping_patience_override != config.early_stopping_patience
+        or resolved_config.get("training", {}).get("early_stopping_patience") != early_stopping_patience_override
+    ):
+        raise ValueError("patience override must match the positive resolved development configuration")
     if stop_after_epoch is not None and (
         final_training or not 1 <= stop_after_epoch <= config.max_epochs
     ):
@@ -1061,10 +1068,29 @@ def fit(
                 "resume backbone provenance differs from this run"
             )
 
-        if checkpoint["configuration"] != dict(resolved_config):
+        saved_configuration = checkpoint["configuration"]
+        if early_stopping_patience_override is not None:
+            # Keep all resume identity checks. An explicit override permits
+            # only this control setting, never weights, data or the schedule.
+            saved_configuration = {
+                **saved_configuration,
+                "training": {
+                    **saved_configuration["training"],
+                    "early_stopping_patience": early_stopping_patience_override,
+                },
+            }
+        if saved_configuration != dict(resolved_config):
             raise ValueError(
                 "resume configuration differs from this run"
             )
+        if early_stopping_patience_override is not None and context.is_main:
+            print(json.dumps({
+                "event": "resume_patience_override",
+                "from_patience": checkpoint["configuration"]["training"]["early_stopping_patience"],
+                "to_patience": early_stopping_patience_override,
+                "completed_epoch": checkpoint["epoch"],
+                "epochs_without_improvement": checkpoint["epochs_without_improvement"],
+            }), flush=True)
 
         start_epoch = int(checkpoint["epoch"]) + 1
         optimizer_step = int(checkpoint["optimizer_step"])
@@ -1091,6 +1117,9 @@ def fit(
     completion_reason = "final_epochs" if final_training else "max_epochs"
     for epoch in range(start_epoch, (stop_after_epoch or final_epochs or config.max_epochs) + 1):
         if not final_training and epochs_without_improvement >= config.early_stopping_patience:
+            completion_reason = "early_stopping"
+            if context.is_main:
+                print(json.dumps({"event": "early_stopping", "epoch": completed_epoch, "patience": config.early_stopping_patience}), flush=True)
             break
         if context.is_main:
             monitor.update(phase="training", epoch=epoch, max_epochs=config.max_epochs)
@@ -1228,6 +1257,8 @@ def fit(
             >= config.early_stopping_patience
         ):
             completion_reason = "early_stopping"
+            if context.is_main:
+                print(json.dumps({"event": "early_stopping", "epoch": epoch, "patience": config.early_stopping_patience}), flush=True)
             break
 
     if context.is_main:

@@ -72,6 +72,14 @@ esac
 
 resume_args=()
 timing_args=()
+patience_args=()
+if [[ -n "${STA2_B200_EARLY_STOPPING_PATIENCE:-}" ]]; then
+    if [[ ! "$STA2_B200_EARLY_STOPPING_PATIENCE" =~ ^[1-9][0-9]*$ ]]; then
+        printf 'STA2_B200_EARLY_STOPPING_PATIENCE must be a positive integer.\n' >&2
+        exit 2
+    fi
+    patience_args=(--early-stopping-patience "$STA2_B200_EARLY_STOPPING_PATIENCE")
+fi
 if [[ -n "${STA2_B200_STOP_AFTER_EPOCH:-}" ]]; then
     if [[ ! "$STA2_B200_STOP_AFTER_EPOCH" =~ ^[1-9][0-9]*$ ]]; then
         printf 'STA2_B200_STOP_AFTER_EPOCH must be a positive absolute epoch.\n' >&2
@@ -112,4 +120,5 @@ source slurm/sta2_train.slurm \
     --output-dir "$output_dir" \
     --require-complete-metadata \
     ${timing_args[@]+"${timing_args[@]}"} \
+    ${patience_args[@]+"${patience_args[@]}"} \
     ${resume_args[@]+"${resume_args[@]}"}
