@@ -31,6 +31,13 @@ Keep raw data immutable. Put reusable logic in `src/`, then import it from
 notebooks or scripts. Generated outputs belong in `results/` and should be
 recreatable from committed code and configuration.
 
+## Final report
+
+The [CVPR 2026 report template](report/README.md) covers both action recognition
+and anticipation, with project-specific headings, short writing prompts,
+and a separate supplementary document. The course limit is six main-text pages, excluding references. Open
+`report/main.tex` in Overleaf or run `report/build.ps1` to compile locally.
+
 ## Environment setup
 
 From the project root:

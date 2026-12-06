@@ -278,8 +278,27 @@ separate scope.
 **Refresh view** reads the latest stored snapshot, without querying VSC.
 Observations older than 15 minutes are marked stale. Queue/accounting failures
 are shown separately, and existing rows remain available during an outage.
+An expired successful collection is shown as **stale**, rather than a green
+**ok**. The recovery panel includes a one-shot upload command and a helper-status
+check. If a new job is absent while an old pending job is marked stale, restore
+the VSC uploader first; refreshing or redeploying the website cannot collect it.
+For linked training runs, the newest dated observation from the job list or
+experiment detail wins, so a previous estimate embedded in the overview cannot
+override a newer queue estimate.
 Large snapshots are uploaded in chunks without dropping jobs after the first
 200. A complete snapshot is declared only after its last chunk.
+
+If the helper is `PENDING` with `user env retrieval failed requeued held`, Slurm
+failed to retrieve its login environment before starting the script, so there may
+be no output file yet. This is distinct from an uploader/API error. Retry that
+specific helper once with `scontrol -M wice release HELPER_JOB_ID`, then check its
+queue state and `logs/dashboard-queue-HELPER_JOB_ID.out`. Do not submit duplicate
+helpers while the original is held. A one-shot scheduler upload from your normal
+VSC shell can refresh the dashboard while resolving the batch startup failure.
+If the hold recurs, inspect the submission environment (including
+`SBATCH_GET_USER_ENV`) and contact cluster support; a successful `sbatch` reply
+alone does not confirm that collection has started. See
+[Slurm's environment retrieval documentation](https://slurm.schedmd.com/sbatch.html#OPT_get-user-env).
 
 To upgrade an existing hosted deployment, apply only the new
 `202611280001_pending_jobs.sql` migration, redeploy `monitor-ingest` and
