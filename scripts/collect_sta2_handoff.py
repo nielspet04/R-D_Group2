@@ -25,15 +25,16 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--job-id", required=True)
+    parser.add_argument("--cluster", choices=("wice", "mindwell"), default="wice")
     parser.add_argument("--run-dir", type=Path)
     parser.add_argument("--credits-per-hour", type=float,
                         help="Quote-derived allocation rate, not an actual charge")
     parser.add_argument("--actual-credits", type=float,
                         help="Actual charge for this job only, from VSC accounting")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not args.job_id.isdigit():
         parser.error("job ID must be numeric")
     import math
@@ -57,10 +58,12 @@ def main():
     checkpoint = torch.load(destination / "best.pt", map_location="cpu", weights_only=True)
     epoch = int(checkpoint["epoch"])
     missing = []
-    for source in [run / "history.json", *sorted(run.glob("run-manifest-*.json")), run / "timing-report.json"]:
+    for source in [run / "history.json", *sorted(run.glob("run-manifest-*.json")),
+                   *sorted(run.glob("source-run-manifest-*.json")),
+                   run / "timing-report.json", run / "migration.json"]:
         if source.is_file():
             shutil.copyfile(source, destination / source.name)
-        elif source.name != "timing-report.json":
+        elif source.name not in {"timing-report.json", "migration.json"}:
             missing.append(str(source))
     if not list(destination.glob("run-manifest-*.json")):
         missing.append("run-manifest-*.json")
@@ -72,14 +75,14 @@ def main():
         if suffix.isdigit():
             job_ids.add(suffix)
     for job_id in sorted(job_ids):
-        logs.extend(sorted(Path("logs").glob(f"sta2-compact-a100*-{job_id}.out")))
+        logs.extend(sorted(Path("logs").glob(f"sta2-compact-*-{job_id}.out")))
     for source in logs:
         shutil.copyfile(source, destination / source.name)
     if not logs:
         missing.append("compact Slurm training log")
     queries = {
-        "squeue": command(["squeue", "-M", "wice", "-j", args.job_id, "-h", "-o", "%i|%j|%P|%T|%M|%l|%R"]),
-        "sacct": command(["sacct", "-M", "wice", "-j", args.job_id, "-X", "-n", "-P", "--format=JobIDRaw,State,ElapsedRaw,Start,End,ExitCode,AllocTRES"]),
+        "squeue": command(["squeue", "-M", args.cluster, "-j", args.job_id, "-h", "-o", "%i|%j|%P|%T|%M|%l|%R"]),
+        "sacct": command(["sacct", "-M", args.cluster, "-j", args.job_id, "-X", "-n", "-P", "--format=JobIDRaw,State,ElapsedRaw,Start,End,ExitCode,AllocTRES"]),
         "revision": command(["git", "rev-parse", "HEAD"]),
         "local_changes": command(["git", "status", "--short", "--untracked-files=normal"]),
         "tracked_patch": command(["git", "diff", "HEAD", "--binary"]),
@@ -114,7 +117,7 @@ def main():
         "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL", "PREEMPTED", "BOOT_FAIL", "DEADLINE", "REVOKED",
     }
     report = {
-        "captured_utc": stamp, "job_id": args.job_id, "scheduler_state": state,
+        "captured_utc": stamp, "job_id": args.job_id, "cluster": args.cluster, "scheduler_state": state,
         "scheduler_queries": queries | {"tracked_patch": {"saved_to": "tracked_patch.txt"}},
         "run_directory": str(run.resolve()), "snapshot_directory": str(destination.resolve()),
         "checkpoint_epoch": epoch, "checkpoint_sha256": digest,
