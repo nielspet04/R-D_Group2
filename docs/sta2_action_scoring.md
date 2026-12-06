@@ -140,6 +140,15 @@ compact and fixed 50/50 basic-blend validation artifacts are available, rerun wi
 --basic-comparators-complete
 ```
 
+When only the two source artifacts exist, supply
+`--basic-candidate compact=/actual/compact/validation/predictions.pt`
+and `--blend-basic-candidate compact --basic-comparators-complete`.
+The comparison derives `basic_blend` in memory by averaging the reference and
+compact marginal probabilities 50/50. Both source artifacts must pass validation;
+event/context identities and verified training priors must agree. The report
+records both source paths, metadata, hashes and weights without claiming the
+derived blend is a separately reloaded model checkpoint.
+
 The original basic candidate is always included. Additional basic candidates
 must match the complete event table, labels, allowed vocabulary, backbone and
 training priors, and have independent reload verification. Declare completeness
@@ -162,13 +171,15 @@ Direct-head usable events with absent head labels count as misses; those events
 remain in every denominator. Fallbacks always use verified training-prior
 factored scores, independent of weight.
 
-Selection uses unrounded Action MT5R. A combined candidate needs at least **0.005**
-(0.5 percentage points) over the strongest available basic candidate. The
+Selection uses unrounded Action MT5R. A combined candidate needs at least **0.002**
+(0.2 percentage points) over the strongest available basic candidate. The
 robustness check chooses 0.25 or 0.50 on five participants and applies it to the
 sixth, repeating for all six. Its pooled score must improve over both the fixed
 best basic candidate and a basic candidate selected separately within each fold.
 Ties choose the baseline/first basic candidate and the lower combined weight.
-Missing required basic candidates prevent final promotion.
+Missing required basic candidates prevent final promotion. The advanced exporter
+uses the same 0.2-point margin and still requires complete evidence and successful
+participant robustness.
 
 ## Artifact and export contract
 

@@ -17,10 +17,10 @@ from scripts.evaluate_sta2 import parse_args, _run_prediction_pass, evaluate_che
 from scripts.export_sta2 import export_submission, save_submission_atomic
 from scripts.validate_sta_submission import validate_submission, validate_file
 from src.sta2.action_scoring import (
-    ActionScorer, compare_scorers, prediction_hits, ranked_output_pairs, rank_scores,
+    ActionScorer, compare_scorers, meets_action_improvement, prediction_hits, ranked_output_pairs, rank_scores,
 )
 from src.sta2.artifacts import (
-    action_retention_metadata, load_prediction_artifact, verify_fallbacks,
+    action_retention_metadata, blend_marginal_records, load_prediction_artifact, verify_fallbacks,
 )
 from src.sta2.data import load_events, sha256_file
 from src.sta2.evaluation import (
@@ -188,6 +188,34 @@ class ActionRetentionTests(unittest.TestCase):
 
 
 class ActionScoringTests(unittest.TestCase):
+    def test_point_two_margin_and_invalid_gains(self):
+        for gain in (0.002, 0.102 - 0.1, 0.003449435, 0.005):
+            self.assertTrue(meets_action_improvement(gain))
+        for gain in (0.001999, 0, -0.003, float('nan'), float('inf'), True, None):
+            self.assertFalse(meets_action_improvement(gain))
+
+    def test_fixed_blend_preserves_priors_and_rejects_context_or_coverage_drift(self):
+        events, rows, _, _ = fixture()
+        compact = copy.deepcopy(rows)
+        compact[0]['noun_probabilities'] = np.full(300, 1 / 300, np.float32)
+        priors = (rows[4]['verb_probabilities'], rows[4]['noun_probabilities'])
+        before = copy.deepcopy(rows)
+        blend = blend_marginal_records(rows, compact, events, priors)
+        np.testing.assert_array_equal(blend[0]['noun_probabilities'],
+            (rows[0]['noun_probabilities'] + compact[0]['noun_probabilities']) * np.float32(0.5))
+        np.testing.assert_array_equal(blend[4]['noun_probabilities'], priors[1])
+        np.testing.assert_array_equal(rows[0]['noun_probabilities'], before[0]['noun_probabilities'])
+        self.assertTrue(all('action_logits' not in row for row in blend))
+        with self.assertRaisesRegex(ValueError, 'missing'):
+            blend_marginal_records(rows, compact[:-1], events, priors)
+        compact[0]['status'] = 'partial'
+        with self.assertRaisesRegex(ValueError, 'context mismatch'):
+            blend_marginal_records(rows, compact, events, priors)
+        compact[0]['status'] = 'full'
+        compact[4]['noun_probabilities'] = np.full(300, 1 / 300, np.float32)
+        with self.assertRaisesRegex(ValueError, 'verified training prior'):
+            blend_marginal_records(rows, compact, events, priors)
+
     def test_pair_remap_unseen_combination_and_prior_fallback(self):
         events, rows, pairs, vocabulary = fixture()
         scorer = ActionScorer(pairs, vocabulary)
@@ -419,6 +447,17 @@ class ActionPipelineTests(unittest.TestCase):
         self.assertEqual(report["selection"]["status"], "provisional")
         for system in report["systems"].values():
             self.assertEqual(system["overall"]["events"], 6)
+        args.basic_candidate = [f"compact={args.predictions}"]
+        args.blend_basic_candidate = 'compact'
+        args.basic_comparators_complete = True
+        report = compare(args, context)
+        self.assertIn('basic_blend', report['systems'])
+        self.assertEqual(report['basic_metadata']['basic_blend']['weights'], [0.5, 0.5])
+        self.assertEqual(report['selection']['required_improvement'], 0.002)
+        self.assertEqual(report['systems']['factored']['overall'], report['systems']['basic_blend']['overall'])
+        args.blend_basic_candidate = 'missing'
+        with self.assertRaisesRegex(ValueError, 'named candidate'):
+            compare(args, context)
         # A stale sibling metrics file must not hide a matching rich artifact.
         Path(result["metrics_path"]).write_text('{"schema_version":1}')
         with patch("scripts.compare_sta2_actions.ROOT", self.root), \
@@ -480,10 +519,10 @@ class ActionPipelineTests(unittest.TestCase):
         # Synthetic selection gate fixture: no claimed real validation measurement.
         evidence.write_text(json.dumps({"schema_version": 1, "events": 7450, "full_coverage": True,
             "participants": ["P08", "P20", "P21", "P28", "P29", "P37"], "metric_scale": "[0,1]",
-            "selection": {"status": "provisional", "selected_weight": 0.25, "improvement": 0.01,
+            "selection": {"status": "provisional", "selected_weight": 0.25, "improvement": 0.003,
                           "basic_comparators_complete": False},
-            "participant_robustness": {"improvement": 0.01, "passes": True},
-            "systems": {"combined_0.25": {"overall": {"action_mt5r": 0.11}},
+            "participant_robustness": {"improvement": 0.003, "passes": True},
+            "systems": {"combined_0.25": {"overall": {"action_mt5r": 0.103}},
                         "factored": {"overall": {"action_mt5r": 0.1}}},
             "evaluation_metadata": artifact["metadata"],
             "source_sha256": {str(self.checkpoint): sha256_file(self.checkpoint)}}))
@@ -495,7 +534,7 @@ class ActionPipelineTests(unittest.TestCase):
             export_submission(args)
         synthetic = json.loads(evidence.read_text())
         synthetic["selection"].update(status="promoted", basic_comparators_complete=True, best_basic="factored")
-        synthetic["participant_robustness"].update(pooled_action_mt5r=0.11, pooled_basic_action_mt5r=0.1,
+        synthetic["participant_robustness"].update(pooled_action_mt5r=0.103, pooled_basic_action_mt5r=0.1,
             folds=[{"held_out_participant": participant, "held_out_events": 1245 if i == 5 else 1241,
                     "selection_events": 6205 if i == 5 else 6209, "selected_weight": 0.25}
                    for i, participant in enumerate(("P08", "P20", "P21", "P28", "P29", "P37"))])

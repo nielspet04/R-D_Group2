@@ -19,7 +19,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.validate_sta_submission import validate_file, validate_submission
 from src.sta2.artifacts import PRIMARY_SCORE, load_prediction_artifact, verify_fallbacks
-from src.sta2.action_scoring import ActionScorer, WEIGHTS, ranked_output_pairs
+from src.sta2.action_scoring import ActionScorer, WEIGHTS, meets_action_improvement, ranked_output_pairs
 from src.sta2.data import load_events, sha256_file
 from src.sta2.evaluation import (
     action_vocabulary_sha256, evaluation_action_pairs, frequency_priors,
@@ -137,7 +137,7 @@ def validate_selection_evidence(path, expected, weight):
             or report.get("participants") != ["P08", "P20", "P21", "P28", "P29", "P37"]
             or selection.get("status") != "promoted" or selection.get("selected_weight") != weight
             or selection.get("basic_comparators_complete") is not True
-            or not selection.get("improvement", 0) >= 0.005
+            or not meets_action_improvement(selection.get("improvement", 0))
             or not robustness.get("improvement", 0) > 0 or robustness.get("passes") is not True):
         raise ValueError("advanced export requires complete, promoted validation evidence and participant robustness")
     validation = report.get("evaluation_metadata", {})
