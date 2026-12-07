@@ -140,3 +140,26 @@ def verify_fallbacks(records, priors):
             for name, prior in zip(("verb_probabilities", "noun_probabilities"), priors):
                 if not np.array_equal(record[name], prior):
                     raise ValueError(f"fallback differs from verified training prior: {record['narration_id']} {name}")
+
+
+def blend_marginal_records(left, right, events, priors):
+    """Derive a fixed basic blend from verified sources; retain no action logits."""
+    left = merge_prediction_records(left, events, world_size=1)
+    right = merge_prediction_records(right, events, world_size=1)
+    verify_fallbacks(left, priors)
+    verify_fallbacks(right, priors)
+    result = []
+    keys = ('row_index', 'narration_id', 'verb_label', 'noun_label', 'status', 'used_frequency_prior')
+    for a, b in zip(left, right):
+        if any(a.get(key) != b.get(key) for key in keys):
+            raise ValueError(f"blend event/context mismatch: {a['narration_id']}")
+        row = {key: a[key] for key in keys}
+        for field in ('verb_probabilities', 'noun_probabilities'):
+            if a['used_frequency_prior']:
+                if not np.array_equal(a[field], b[field]):
+                    raise ValueError(f"blend prior mismatch: {a['narration_id']}")
+                row[field] = a[field].copy()
+            else:
+                row[field] = (a[field] + b[field]) * np.float32(0.5)
+        result.append(row)
+    return merge_prediction_records(result, events, world_size=1)

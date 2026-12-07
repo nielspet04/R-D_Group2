@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from src.sta2.action_scoring import compare_scorers
-from src.sta2.artifacts import comparison_identity, load_prediction_artifact, verify_fallbacks
+from src.sta2.artifacts import blend_marginal_records, comparison_identity, load_prediction_artifact, verify_fallbacks
 from src.sta2.data import STAClipDataset, load_events, sha256_file
 from src.sta2.evaluation import (
     action_vocabulary_sha256, evaluation_action_pairs, frequency_priors,
@@ -45,6 +45,8 @@ def parser():
     result.add_argument("--output", type=Path, default=EXPERIMENT / "comparison.json")
     result.add_argument("--basic-candidate", action="append", default=[], metavar="NAME=PATH",
                         help="Additional verified basic validation predictions, e.g. compact and fixed blend")
+    result.add_argument("--blend-basic-candidate", metavar="NAME",
+                        help="Add basic_blend: fixed 50/50 marginals of the reference and a named --basic-candidate")
     result.add_argument("--basic-comparators-complete", action="store_true",
                         help="Declare that all team-required basic candidates are supplied; otherwise provisional")
     return result
@@ -141,6 +143,9 @@ def compare(args, context):
             raise ValueError("--basic-candidate requires a unique NAME=PATH")
         candidates[name] = Path(path)
         paths.append(Path(path))
+    blend_name = getattr(args, "blend_basic_candidate", None)
+    if blend_name is not None and (blend_name not in candidates or "basic_blend" in candidates):
+        raise ValueError("--blend-basic-candidate needs a named candidate and reserves basic_blend")
     protected = {path.resolve() for path in paths}
     if any(path in protected for path in (output, output.with_suffix(output.suffix + ".tmp"))):
         raise ValueError("comparison must not overwrite inputs")
@@ -156,6 +161,14 @@ def compare(args, context):
         if basic_metadata[name]["backbone_sha256"] != metadata["backbone_sha256"]:
             raise ValueError("basic candidate backbone differs")
         verify_fallbacks(basics[name], priors)
+    if blend_name is not None:
+        basics["basic_blend"] = blend_marginal_records(rows, basics[blend_name], events, priors)
+        basic_metadata["basic_blend"] = {
+            "kind": "derived_marginal_blend", "weights": [0.5, 0.5],
+            "source_predictions": [str(args.predictions.resolve()), str(candidates[blend_name].resolve())],
+            "source_metadata": [metadata, basic_metadata[blend_name]],
+            "fallback": "preserve identical verified training priors",
+        }
     report = compare_scorers(events, rows, pairs, vocabulary, basic_candidates=basics,
                              basic_comparators_complete=args.basic_comparators_complete)
     report.update(evaluation_metadata=metadata, basic_metadata=basic_metadata, source_sha256=before)

@@ -26,4 +26,24 @@ assert.equal(view.rows([run],[running,{...pending,profile_id:'other'},{...pendin
 assert.equal(view.rows([], [{...pending,job_id:'62942741_1'},{...pending,job_id:'62942741_2'}]).length,2);
 assert.ok(view.stale({...pending,observed_at:'2026-01-01T00:00:00Z'}));
 assert.ok(!view.stale(pending));
+// Reproduce a changing estimate while overview/detail still embeds the old one.
+const first={...pending,job_id:'63090153',observed_at:'2026-12-04T11:00:00Z',estimated_start_at:'2026-12-04T12:19:34Z'};
+const latest={...first,observed_at:'2026-12-04T11:18:00Z',estimated_start_at:'2026-12-04T21:30:00Z'};
+const linked={...run,job_id:first.job_id,scheduler:{state:first.state,observed_at:first.observed_at,payload:first}};
+assert.equal(view.date(view.start(linked,[latest]).value),'04 Dec 2026, 22:30','new queue estimate replaces embedded overview estimate');
+assert.equal(view.scheduler(linked,[latest]),latest);
+assert.equal(view.scheduler({...linked,scheduler:{...linked.scheduler,observed_at:'2026-12-04T11:30:00Z'}},[latest]).payload,first,'newer detail survives an older queue response');
+assert.equal(view.scheduler({...linked,scheduler:{state:'PENDING'}},[latest]),latest,'undated legacy data cannot mask a dated snapshot');
+assert.equal(view.state(linked,[{...latest,state:'RUNNING',started_at:'2026-12-04T21:31:00Z',estimated_start_at:null}]),'RUNNING','fresh queue state overrides embedded pending state');
+assert.equal(view.rows([linked],[latest]).length,1,'refresh must not duplicate a linked job');
+assert.equal(view.start(run,[{...pending,observed_at:'2020-01-01T00:00:00Z'}]).label,'Last estimate · stale');
+const recent={status:'ok',last_success:Date.now()/1000,stale_after:900};
+const expired={...recent,last_success:recent.last_success-901};
+assert.equal(view.sourceState(recent),'ok');
+assert.equal(view.sourceState(expired),'stale','a stopped uploader must not retain a green ok label');
+assert.equal(view.sourceState({...expired,status:'error'}),'error');
+assert.equal(view.schedulerRecovery({'scheduler:owner:wice':recent}),false);
+assert.equal(view.schedulerRecovery({'scheduler:owner:wice':expired}),true);
+assert.equal(view.schedulerRecovery({scheduler:{status:'unavailable'}}),true);
+assert.equal(view.schedulerRecovery({api:expired}),false,'old training metrics alone do not imply a failed scheduler');
 console.log('Pending display, Brussels time, counts, transitions and source identity checks passed.');

@@ -26,6 +26,7 @@ from src.sta2.transforms import resolve_preprocessing
 EXPECTED_SHA = "9890d287eb4e9a7b6da61c470adcff955859b5e1d372e71821ca026e11a12610"
 EXPECTED_SCORE = 0.08774957568731417
 report = {"schema_version": 1, "gpu_work": False, "blocking_inputs": []}
+require_action_logits = os.environ.get("STA2_REQUIRE_ACTION_LOGITS") == "1"
 destination = Path(os.environ["PREP"]) / "preflight.json"
 destination.parent.mkdir(parents=True, exist_ok=True)
 
@@ -122,10 +123,24 @@ try:
         "valid_action_classes": len(pairs), "valid_action_vocabulary_sha256": action_vocabulary_sha256(pairs),
         "primary_action_score": PRIMARY_SCORE,
     }
+    if require_action_logits:
+        from scripts.export_sta2 import validate_selection_evidence
+        evidence = Path(os.environ["STA2_SELECTION_EVIDENCE"]).resolve()
+        weight = float(os.environ["STA2_ACTION_WEIGHT"])
+        selection = validate_selection_evidence(evidence, expected, weight)
+        report["selected_recipe"] = {"validation_evidence": str(evidence),
+            "validation_evidence_sha256": sha256_file(evidence), "action_weight": weight,
+            "validation_action_mt5r": selection["systems"][f"combined_{weight:.2f}"]["overall"]["action_mt5r"]}
+        expected["inference_inputs"] = {"raw_dir": str(paths["RAW_DIR"]),
+            "timing_manifest": str(paths["METADATA"]), "timing_manifest_sha256": report["metadata_sha256"],
+            "backbone_config_sha256": report["backbone_config_sha256"]}
+        print(f"PASS promoted validation recipe: action weight {weight}; retained test logits required", flush=True)
     print("Checking existing test predictions for matching identities...", flush=True)
     candidates = set(paths["STA_CKPT"].parent.parent.rglob("metrics.json"))
     for directory in Path("results/sta2").glob("competition-final-*"):
         candidates.update(directory.rglob("metrics.json"))
+    if require_action_logits:
+        candidates.update(destination.parent.parent.rglob("metrics.json"))
     if os.environ.get("PREDICTIONS"):
         candidates.add(Path(os.environ["PREDICTIONS"]).parent / "metrics.json")
     report["reusable_predictions"] = []
@@ -136,7 +151,9 @@ try:
             metrics = json.loads(metrics_path.read_text())
             if any(metrics.get(key) != value for key, value in expected.items()):
                 raise ValueError("identity differs from selected checkpoint/course inputs")
-            _, records = load_prediction_artifact(prediction_path, events, expected)
+            _, records = load_prediction_artifact(prediction_path, events, expected,
+                require_action_logits=require_action_logits,
+                action_vocabulary=checkpoint["action_vocabulary"] if require_action_logits else None)
             verify_fallbacks(records, frequency_priors(train, num_verbs=97, num_nouns=300))
             report["reusable_predictions"].append(str(prediction_path.resolve()))
             report["candidate_checks"].append({"path": str(prediction_path), "valid": True,

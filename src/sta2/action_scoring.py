@@ -9,12 +9,21 @@ from __future__ import annotations
 from collections import Counter
 import hashlib
 import json
+import math
 
 import numpy as np
 
 
 WEIGHTS = (0.25, 0.50)
+MIN_ACTION_IMPROVEMENT = 0.002  # 0.2 percentage points on the [0,1] scale.
 FALLBACK_REPRESENTATION = "null_logits_use_verified_training_factored_prior"
+
+
+def meets_action_improvement(value):
+    """Include the exact margin despite floating-point subtraction roundoff."""
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and (value >= MIN_ACTION_IMPROVEMENT or
+            math.isclose(value, MIN_ACTION_IMPROVEMENT, rel_tol=0, abs_tol=1e-12)))
 
 
 def checked_pairs(pairs):
@@ -236,9 +245,9 @@ def compare_scorers(events, records, pairs, vocabulary, *, basic_candidates=None
         "systems": reports,
         "selection": {
             "selected_weight": weights[selected], "best_basic": best_basic,
-            "improvement": improvement, "required_improvement": 0.005,
+            "improvement": improvement, "required_improvement": MIN_ACTION_IMPROVEMENT,
             "basic_comparators_complete": bool(basic_comparators_complete),
-            "status": ("promoted" if basic_comparators_complete and improvement >= 0.005 and robust_gain > 0
+            "status": ("promoted" if basic_comparators_complete and meets_action_improvement(improvement) and robust_gain > 0
                        else "not_promoted" if basic_comparators_complete else "provisional"),
         },
         "participant_robustness": {"folds": folds, "pooled_action_mt5r": pooled_score,

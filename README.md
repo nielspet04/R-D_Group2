@@ -39,6 +39,14 @@ recreatable from committed code and configuration.
 Presentation decks, assets, archives, and speaker notes stay local in
 `presentation/` and are excluded from Git.
 
+## Final report
+
+The [STA2 results for the paper](docs/sta2_results_for_paper.md) record the
+validation comparisons, selected scoring recipe, hidden-test inference,
+submission provenance, and benchmark results still awaiting evaluation.
+The AR experiments also provide [report tables](ar_baseline_videomae/results/report_figs/tables.md)
+and a [figure/table generation script](ar_baseline_videomae/scripts/make_report.py).
+
 ## Environment setup
 
 From the project root:
