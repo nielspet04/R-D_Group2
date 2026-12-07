@@ -13,8 +13,8 @@ launchers use the checkout set in `AR_REPO` and the team's existing video and
 Conda paths.
 
 ```bash
-git fetch origin codex/ar-ensemble
-git switch --track origin/codex/ar-ensemble
+git fetch origin
+git switch ar-ensemble
 REPO="$PWD"
 export AR_REPO="$REPO"
 cd "$REPO/ar_baseline_videomae"
