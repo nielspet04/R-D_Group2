@@ -152,7 +152,7 @@ class ApiTests(unittest.TestCase):
     def test_log_snapshots_are_bounded_changed_only_and_replayable(self):
         (self.root/'logs').mkdir()
         log=self.root/'logs/sta2-compact-a100-timing-123.out'
-        log.write_text('λ'*20000+'\n')
+        log.write_bytes(('λ'*20000+'\n').encode('utf-8'))
         self.assertTrue(queue_log(self.outbox,self.root,'123'))
         event=self.outbox.batch()['events'][0]
         self.assertEqual(event['kind'],'log_tail')
@@ -162,7 +162,7 @@ class ApiTests(unittest.TestCase):
             with self.assertRaises(UploadError):
                 upload_once(self.outbox)
         self.assertEqual(self.outbox.batch()['events'],[event])
-        log.write_text('epoch 1\n')
+        log.write_bytes(b'epoch 1\n')
         self.assertTrue(queue_log(self.outbox,self.root,'123'))
         self.assertEqual(self.outbox.batch()['events'][-1]['payload']['text'],'epoch 1\n')
 

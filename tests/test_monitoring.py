@@ -107,11 +107,11 @@ class MonitoringTests(unittest.TestCase):
             (run / 'run-manifest-62936500.json').write_text('{}')
             (root / 'logs').mkdir()
             log = root / 'logs/sta2-compact-a100-timing-62936500.out'
-            log.write_text('loading checkpoint\n')
+            log.write_bytes(b'loading checkpoint\n')
             (root / 'logs/sta2-compact-a100-timing-63019721.out').write_text('wrong job')
             with patch('scripts.monitor_snapshot.subprocess.run', side_effect=OSError()):
                 self.assertEqual(collect(root)['runs'][0]['log_tail'], 'loading checkpoint\n')
-                with log.open('a') as stream:
+                with log.open('a', encoding='utf-8', newline='\n') as stream:
                     stream.write('epoch 1\n')
                 self.assertTrue(collect(root)['runs'][0]['log_tail'].endswith('epoch 1\n'))
 
