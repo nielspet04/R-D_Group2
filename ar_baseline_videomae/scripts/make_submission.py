@@ -20,7 +20,6 @@ import zipfile
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 
 
 def softmax(x):
@@ -63,6 +62,8 @@ def validate(sub, expected_ids, n_verb=97, n_noun=300):
 
 
 def check_against_labels(sub, csv_path):
+    import pandas as pd
+
     lab = pd.read_csv(csv_path).set_index("narration_id")
     ok_v = ok_n = ok_a = ok_v5 = ok_n5 = ok_a5 = 0
     for d in sub:
@@ -81,6 +82,8 @@ def check_against_labels(sub, csv_path):
 
 
 def main():
+    import pandas as pd
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--npz", required=True, help="val_logits.npz written by train.py --eval_only --export")
     ap.add_argument("--ids_csv", required=True, help="csv with all events that must be in the file (test csv)")

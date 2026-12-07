@@ -22,7 +22,7 @@ export HF_HOME=$VSC_DATA/hf_cache
 export HF_HUB_OFFLINE=1
 export TOKENIZERS_PARALLELISM=false
 
-REPO=/data/leuven/394/vsc39410/epic-kitchens/R-D_Group2
+REPO=${AR_REPO:-/data/leuven/394/vsc39410/epic-kitchens/R-D_Group2}
 AR="$REPO/ar_baseline_videomae"
 RUN=${1:-videomae_b_f16_seed1}
 OUT="$VSC_SCRATCH/runs/$RUN"

@@ -1,0 +1,234 @@
+"""Compare existing AR checkpoints on validation and replay the winner on test."""
+
+import argparse
+import csv
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+
+from make_submission import softmax, validate
+
+
+N_VERB, N_NOUN = 97, 300
+N_ACTION = 100
+RANK_DEPTH = 5
+RUN_ORDER = ("exp_aug_strong", "exp_attn", "ar_videomae_full")
+METHODS = ("mean_joint", "reciprocal_rank")
+
+
+def read_events(path, labelled):
+    with path.open(newline="", encoding="utf-8-sig") as file:
+        rows = list(csv.DictReader(file))
+    ids = [row["narration_id"] for row in rows]
+    if not ids or any(not nid or not nid.strip() for nid in ids) or len(set(ids)) != len(ids):
+        raise ValueError(f"{path}: expected nonempty, unique narration IDs")
+    if not labelled:
+        return ids, None, None
+    labels = np.array([(int(row["verb_class"]), int(row["noun_class"])) for row in rows])
+    if ((labels < 0) | (labels >= (N_VERB, N_NOUN))).any():
+        raise ValueError(f"{path}: validation labels are out of range")
+    participants = np.array([row.get("participant_id") or nid.split("_", 1)[0]
+                             for row, nid in zip(rows, ids)])
+    return ids, labels, participants
+
+
+def load_predictions(path, ids, labels=None):
+    with np.load(path, allow_pickle=False) as data:
+        source_ids = data["narration_id"]
+        if source_ids.ndim != 1 or source_ids.dtype.kind != "U":
+            raise ValueError(f"{path}: narration_id must be a one-dimensional string array")
+        positions = {nid: index for index, nid in enumerate(source_ids)}
+        if len(positions) != len(source_ids):
+            raise ValueError(f"{path}: duplicate narration IDs")
+        missing, extra = set(ids) - positions.keys(), positions.keys() - set(ids)
+        if missing or extra:
+            raise ValueError(f"{path}: missing {len(missing)} IDs, unexpected {len(extra)} IDs")
+        order = [positions[nid] for nid in ids]
+        probabilities = []
+        for key, width in (("verb", N_VERB), ("noun", N_NOUN)):
+            logits = data[key]
+            if (logits.shape != (len(ids), width) or logits.dtype.kind != "f"
+                    or not np.isfinite(logits).all()):
+                raise ValueError(f"{path}: expected finite {key} logits with shape ({len(ids)}, {width})")
+            label_key = f"{key}_true"
+            if labels is not None or label_key in data:
+                targets = data[label_key]
+                expected = labels[:, len(probabilities)] if labels is not None else -1
+                if targets.shape != (len(ids),) or not np.all(targets[order] == expected):
+                    raise ValueError(f"{path}: {key} labels disagree with the event table or split")
+            probabilities.append(softmax(logits[order].astype(np.float64)))
+    return tuple(probabilities)
+
+
+def top_indices(scores, count):
+    """Sort by descending score, breaking exact ties by numeric class ID."""
+    split = len(scores) - count
+    boundary = np.partition(scores, split)[split]
+    higher = np.flatnonzero(scores > boundary)
+    tied = np.flatnonzero(scores == boundary)[:count - len(higher)]
+    indices = np.concatenate((higher, tied))
+    return indices[np.lexsort((indices, -scores[indices]))]
+
+
+def ranked_actions(joints, average, method):
+    top = top_indices(average, N_ACTION)
+    if method == "mean_joint":
+        return top, average[top]
+
+    votes = {}
+    for joint in joints:
+        for rank, action in enumerate(top_indices(joint, RANK_DEPTH), 1):
+            # 60/rank gives exact integer votes for ranks 1–5. Stable sorting
+            # resolves ties in favor of the earlier checkpoint, then its rank.
+            votes[action] = votes.get(action, 0) + 60 // rank
+    fused = sorted(votes, key=votes.get, reverse=True)
+    ordered = np.array((fused + [action for action in top if action not in votes])[:N_ACTION])
+    return ordered, 1.0 / np.arange(1, N_ACTION + 1)
+
+
+def predictions_for(models, method):
+    for index in range(len(models[0][0])):
+        verbs = [verb[index] for verb, _ in models]
+        nouns = [noun[index] for _, noun in models]
+        joints = [(verb[:, None] * noun[None, :]).ravel() for verb, noun in zip(verbs, nouns)]
+        mean_joint = np.mean(joints, axis=0)
+        action, scores = ranked_actions(joints, mean_joint, method)
+        yield np.mean(verbs, axis=0), np.mean(nouns, axis=0), action, scores
+
+
+def hits_for(verb, noun, action, label):
+    target_verb, target_noun = label
+    truth = (target_verb, target_noun, target_verb * N_NOUN + target_noun)
+    ranks = (top_indices(verb, 5), top_indices(noun, 5), action[:5])
+    return [hit for top, target in zip(ranks, truth)
+            for hit in (top[0] == target, target in top)]
+
+
+def summarize(hits, participants):
+    keys = [f"{task}_top{k}" for task in ("verb", "noun", "action") for k in (1, 5)]
+    overall = dict(zip(keys, (hits.mean(axis=0) * 100).tolist()))
+    groups = {}
+    for participant in np.unique(participants):
+        mask = participants == participant
+        groups[participant] = {
+            "events": int(mask.sum()),
+            "action_top1": float(hits[mask, keys.index("action_top1")].mean() * 100),
+        }
+    return {"events": len(hits), **overall, "by_participant": groups}
+
+
+def build_records(ids, models, method):
+    return [
+        {
+            "narration_id": nid,
+            "verb_output": verb.tolist(),
+            "noun_output": noun.tolist(),
+            "action_output": {f"{int(pair) // N_NOUN},{int(pair) % N_NOUN}": float(score)
+                              for pair, score in zip(action, scores)},
+        }
+        for nid, (verb, noun, action, scores) in zip(ids, predictions_for(models, method))
+    ]
+
+
+def save_verified(path, rows, ids, labels=None, expected_hits=None):
+    import torch
+
+    validate(rows, ids)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as temp:
+        staged = Path(temp) / path.name
+        torch.save(rows, staged)
+        reloaded = torch.load(staged, map_location="cpu", weights_only=True)
+        validate(reloaded, ids)
+        for before, after in zip(rows, reloaded):
+            if before != after or list(before["action_output"]) != list(after["action_output"]):
+                raise ValueError("Submission records or action ordering changed after reload")
+        if labels is not None:
+            hits = []
+            for row, label in zip(reloaded, labels):
+                scores = row["action_output"]
+                ordered = sorted(scores, key=scores.get, reverse=True)
+                actions = [int(v) * N_NOUN + int(n) for v, n in (k.split(",") for k in ordered)]
+                hits.append(hits_for(np.array(row["verb_output"]), np.array(row["noun_output"]),
+                                     np.array(actions), label))
+            if not np.array_equal(hits, expected_hits):
+                raise ValueError("Reloaded submission does not reproduce validation hits")
+        staged.replace(path)
+
+
+def compare(paths, events, out_dir):
+    ids, labels, participants = read_events(events, labelled=True)
+    names = [name for name in RUN_ORDER if name in paths]
+    if len(names) < 2 or set(names) != paths.keys() or names[0] != RUN_ORDER[0]:
+        raise ValueError("Compare requires exp_aug_strong and at least one other supported checkpoint")
+    predictions = {name: load_predictions(paths[name], ids, labels) for name in names}
+    candidates = [([name], "mean_joint") for name in names]
+    candidates += [(names[:size], method) for size in range(2, len(names) + 1) for method in METHODS]
+    results = []
+    best = None
+    best_hits = None
+    for runs, method in candidates:
+        models = [predictions[name] for name in runs]
+        hits = np.array([hits_for(verb, noun, action, label)
+                         for (verb, noun, action, _), label in zip(predictions_for(models, method), labels)])
+        metrics = summarize(hits, participants)
+        result = {"runs": runs, "method": method, **metrics}
+        results.append(result)
+        print(f"{'+'.join(runs):45} {method:16} {metrics['action_top1']:.4f}% Action Top-1",
+              flush=True)
+        if best is None or (result["action_top1"], -len(runs)) > (best["action_top1"], -len(best["runs"])):
+            best, best_hits = result, hits
+
+    recipe = {"runs": best["runs"], "method": best["method"]}
+    rows = build_records(ids, [predictions[name] for name in recipe["runs"]], recipe["method"])
+    save_verified(out_dir / "validation.pt", rows, ids, labels, best_hits)
+    (out_dir / "comparison.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    (out_dir / "recipe.json").write_text(json.dumps(recipe, indent=2) + "\n", encoding="utf-8")
+    print(f"Selected {'+'.join(recipe['runs'])} ({recipe['method']}) at {best['action_top1']:.4f}%")
+
+
+def export(paths, events, recipe_path, out):
+    recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
+    runs, method = recipe["runs"], recipe["method"]
+    if (method not in METHODS or not runs or runs != [name for name in RUN_ORDER if name in runs]
+            or (len(runs) == 1 and method != "mean_joint")):
+        raise ValueError(f"{recipe_path}: invalid ensemble recipe")
+    if set(runs) != paths.keys():
+        raise ValueError(f"Supply test logits for exactly these checkpoints: {', '.join(runs)}")
+    ids, _, _ = read_events(events, labelled=False)
+    models = [load_predictions(paths[name], ids) for name in runs]
+    save_verified(out, build_records(ids, models, method), ids)
+    print(f"Verified {len(ids)} events in {out}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    subcommands = parser.add_subparsers(dest="command", required=True)
+    validation = subcommands.add_parser("compare", help="compare on the labelled participant split")
+    validation.add_argument("--out-dir", required=True, type=Path)
+    test = subcommands.add_parser("export", help="apply the frozen validation recipe to test logits")
+    test.add_argument("--recipe", required=True, type=Path)
+    test.add_argument("--out", required=True, type=Path)
+    for subcommand in (validation, test):
+        subcommand.add_argument("--events", required=True, type=Path)
+        subcommand.add_argument("--run", required=True, action="append", metavar="NAME=NPZ")
+    args = parser.parse_args()
+    paths = {}
+    for entry in args.run:
+        name, separator, path = entry.partition("=")
+        if not separator or name not in RUN_ORDER or not path or name in paths:
+            parser.error(f"Invalid or duplicate --run {entry!r}; use NAME=NPZ with {', '.join(RUN_ORDER)}")
+        paths[name] = Path(path)
+    try:
+        if args.command == "compare":
+            compare(paths, args.events, args.out_dir)
+        else:
+            export(paths, args.events, args.recipe, args.out)
+    except (ValueError, KeyError, OSError) as exc:
+        parser.exit(2, f"{exc}\n")
+
+
+if __name__ == "__main__":
+    main()
