@@ -161,3 +161,41 @@ python scripts/ensemble_ar.py export --events "$COURSE_TEST" \
 Use the combined validator above with a new ZIP path and the STA payload
 from the submission that scored 13.98. Compare its SHA-256 with the
 `submission_sta.pt` entry in that archive before packaging.
+
+## Compare center-only checkpoint weights
+
+Use the saved center-only validation logits from the ensemble that scored
+30.55% Action Top-1 on validation and 42.27% on Codabench. The comparison
+evaluates 50/50, 60/40, and 40/60, with `exp_aug_strong` listed first.
+The weights apply to each checkpoint's joint action scores and to the
+separate verb and noun scores. The script selects an unequal weight only
+if it beats 50/50 both overall and after omitting the participant with the
+largest net increase in correct actions. See `comparison.json` for the
+overall and per-participant results.
+
+From the AR checkout with `rd_lab` active, set `VAL` and `RUNS` as in the
+validation section above and run the comparison on CPU.
+
+```bash
+WEIGHT_REVIEW="$VSC_SCRATCH/ar-ensemble/weights"
+python scripts/ensemble_ar.py compare-weights --events "$VAL" --out-dir "$WEIGHT_REVIEW" \
+    --run "exp_aug_strong=$RUNS/exp_aug_strong/val_logits.npz" \
+    --run "exp_attn=$RUNS/exp_attn/val_logits.npz"
+cat "$WEIGHT_REVIEW/recipe.json"
+```
+
+If the recipe selects 50/50, use the existing submission. If it selects
+unequal weights, set `COURSE_TEST` to the unlabeled course CSV and export
+from the center-only test logits already used for the 42.27% ensemble.
+The export validates event coverage and replays the saved weights on CPU.
+
+```bash
+AR_FILE="$WEIGHT_REVIEW/submission.pt"
+python scripts/ensemble_ar.py export --events "$COURSE_TEST" \
+    --recipe "$WEIGHT_REVIEW/recipe.json" --out "$AR_FILE" \
+    --run "exp_aug_strong=$RUNS/exp_aug_strong_test/val_logits.npz" \
+    --run "exp_attn=$RUNS/exp_attn_test/val_logits.npz"
+```
+
+Use the combined validator with the verified STA payload and a new ZIP
+path. Keep `recipe.json` and `comparison.json` with the AR export.

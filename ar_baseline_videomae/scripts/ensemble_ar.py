@@ -93,14 +93,15 @@ def ranked_actions(joints, average, method):
     return ordered, 1.0 / np.arange(1, N_ACTION + 1)
 
 
-def predictions_for(models, method):
+def predictions_for(models, method, weights=None):
     for index in range(len(models[0][0])):
         verbs = [verb[index] for verb, _ in models]
         nouns = [noun[index] for _, noun in models]
         joints = [(verb[:, None] * noun[None, :]).ravel() for verb, noun in zip(verbs, nouns)]
-        mean_joint = np.mean(joints, axis=0)
+        mean_joint = np.average(joints, axis=0, weights=weights)
         action, scores = ranked_actions(joints, mean_joint, method)
-        yield np.mean(verbs, axis=0), np.mean(nouns, axis=0), action, scores
+        yield (np.average(verbs, axis=0, weights=weights),
+               np.average(nouns, axis=0, weights=weights), action, scores)
 
 
 def hits_for(verb, noun, action, label):
@@ -111,9 +112,9 @@ def hits_for(verb, noun, action, label):
             for hit in (top[0] == target, target in top)]
 
 
-def score(models, method, labels):
+def score(models, method, labels, weights=None):
     return np.array([hits_for(verb, noun, action, label)
-                     for (verb, noun, action, _), label in zip(predictions_for(models, method), labels)])
+                     for (verb, noun, action, _), label in zip(predictions_for(models, method, weights), labels)])
 
 
 def summarize(hits, participants):
@@ -128,7 +129,7 @@ def summarize(hits, participants):
     return {"events": len(hits), **overall, "by_participant": groups}
 
 
-def build_records(ids, models, method):
+def build_records(ids, models, method, weights=None):
     return [
         {
             "narration_id": nid,
@@ -137,7 +138,7 @@ def build_records(ids, models, method):
             "action_output": {f"{int(pair) // N_NOUN},{int(pair) % N_NOUN}": float(score)
                               for pair, score in zip(action, scores)},
         }
-        for nid, (verb, noun, action, scores) in zip(ids, predictions_for(models, method))
+        for nid, (verb, noun, action, scores) in zip(ids, predictions_for(models, method, weights))
     ]
 
 
@@ -241,6 +242,62 @@ def compare_crops(center_path, three_crop_path, attention_path, events, out_dir)
           f"Selected {counts['exp_aug_strong']} crop(s) for exp_aug_strong.")
 
 
+def compare_weights(paths, events, out_dir):
+    """Compare fixed weights for the existing center-only ensemble."""
+    runs = ("exp_aug_strong", "exp_attn")
+    if paths.keys() != set(runs):
+        raise ValueError("Compare-weights requires exactly exp_aug_strong and exp_attn")
+    ids, labels, participants = read_events(events, labelled=True)
+    groups = {name: participants == name for name in np.unique(participants)}
+    if len(groups) < 2:
+        raise ValueError("The weight comparison requires at least two validation participants")
+    models = [load_predictions(paths[run], ids, labels, eval_crops=1) for run in runs]
+    method = "mean_joint"
+    baseline_hits = score(models, method, labels)
+    baseline = summarize(baseline_hits, participants)
+    candidates = []
+    selected_weights = None
+    selected_hits = baseline_hits
+    best_gain = (0, 0)
+    action_column = METRIC_KEYS.index("action_top1")
+    print(f"50/50: {baseline['action_top1']:.4f}% Action Top-1")
+
+    for weights in ((0.6, 0.4), (0.4, 0.6)):
+        hits = score(models, method, labels, weights)
+        metrics = summarize(hits, participants)
+        action_delta = hits[:, action_column].astype(int) - baseline_hits[:, action_column].astype(int)
+        net_by_participant = {name: int(action_delta[mask].sum()) for name, mask in groups.items()}
+        most_improved = max(net_by_participant, key=net_by_participant.get)
+        gain = 100.0 * int(action_delta.sum()) / len(ids)
+        gain_without_most_improved = 100.0 * float(action_delta[~groups[most_improved]].mean())
+        eligible = gain > 0 and gain_without_most_improved > 0
+        candidates.append({
+            "weights": dict(zip(runs, weights)),
+            **metrics,
+            "action_top1_gain_pp": gain,
+            "action_top1_net_correct_by_participant": net_by_participant,
+            "most_improved_participant": most_improved,
+            "action_top1_gain_without_most_improved_pp": gain_without_most_improved,
+            "eligible": eligible,
+        })
+        print(f"{weights[0]:.0%}/{weights[1]:.0%}: {metrics['action_top1']:.4f}% Action Top-1 "
+              f"({gain:+.4f} pp, {gain_without_most_improved:+.4f} pp without {most_improved})")
+        if eligible and (gain, gain_without_most_improved) > best_gain:
+            best_gain = (gain, gain_without_most_improved)
+            selected_weights, selected_hits = weights, hits
+
+    recipe = {"runs": list(runs), "method": method, "eval_crops": dict.fromkeys(runs, 1),
+              "weights": dict(zip(runs, selected_weights or (0.5, 0.5)))}
+    report = {"baseline": {"weights": dict.fromkeys(runs, 0.5), **baseline},
+              "candidates": candidates, "selected_weights": recipe["weights"],
+              "promoted": selected_weights is not None}
+    rows = build_records(ids, models, method, selected_weights)
+    save_verified(out_dir / "validation.pt", rows, ids, labels, selected_hits)
+    (out_dir / "comparison.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    (out_dir / "recipe.json").write_text(json.dumps(recipe, indent=2) + "\n", encoding="utf-8")
+    print(f"Selected weights: {recipe['weights']}")
+
+
 def export(paths, events, recipe_path, out):
     recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
     runs, method = recipe["runs"], recipe["method"]
@@ -253,9 +310,18 @@ def export(paths, events, recipe_path, out):
     if (not isinstance(crops, dict) or crops.keys() != paths.keys()
             or any(type(count) is not int or count not in (1, 3) for count in crops.values())):
         raise ValueError(f"{recipe_path}: invalid crop counts in ensemble recipe")
+    weights = None
+    if "weights" in recipe:
+        named_weights = recipe["weights"]
+        if (method != "mean_joint" or not isinstance(named_weights, dict) or named_weights.keys() != paths.keys()
+                or any(type(weight) not in (float, int) or not 0 < weight <= 1 for weight in named_weights.values())
+                or not np.isclose(sum(named_weights.values()), 1, rtol=0, atol=1e-12)):
+            raise ValueError(f"{recipe_path}: mean_joint weights must be positive and sum to 1")
+        if len(set(named_weights.values())) > 1:
+            weights = [named_weights[name] for name in runs]
     ids, _, _ = read_events(events, labelled=False)
     models = [load_predictions(paths[name], ids, eval_crops=crops[name]) for name in runs]
-    save_verified(out, build_records(ids, models, method), ids)
+    save_verified(out, build_records(ids, models, method, weights), ids)
     print(f"Verified {len(ids)} events in {out}")
 
 
@@ -263,7 +329,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="command", required=True)
     validation = subcommands.add_parser("compare", help="compare on the labelled participant split")
-    validation.add_argument("--out-dir", required=True, type=Path)
+    weights = subcommands.add_parser("compare-weights", help="compare fixed weights for the center-only ensemble")
+    for comparison in (validation, weights):
+        comparison.add_argument("--out-dir", required=True, type=Path)
     crops = subcommands.add_parser("compare-crops", help="compare three crops against the center-only ensemble")
     crops.add_argument("--events", required=True, type=Path)
     crops.add_argument("--out-dir", required=True, type=Path)
@@ -273,7 +341,7 @@ def main():
     test = subcommands.add_parser("export", help="apply the frozen validation recipe to test logits")
     test.add_argument("--recipe", required=True, type=Path)
     test.add_argument("--out", required=True, type=Path)
-    for subcommand in (validation, test):
+    for subcommand in (validation, weights, test):
         subcommand.add_argument("--events", required=True, type=Path)
         subcommand.add_argument("--run", required=True, action="append", metavar="NAME=NPZ")
     args = parser.parse_args()
@@ -288,6 +356,8 @@ def main():
             compare(paths, args.events, args.out_dir)
         elif args.command == "compare-crops":
             compare_crops(args.center, args.three_crop, args.attention, args.events, args.out_dir)
+        elif args.command == "compare-weights":
+            compare_weights(paths, args.events, args.out_dir)
         else:
             export(paths, args.events, args.recipe, args.out)
     except (ValueError, KeyError, OSError) as exc:

@@ -7,8 +7,8 @@ import unittest
 
 import numpy as np
 
-from ensemble_ar import (N_ACTION, N_NOUN, N_VERB, build_records, compare, compare_crops, export,
-                         load_predictions, ranked_actions, top_indices)
+from ensemble_ar import (N_ACTION, N_NOUN, N_VERB, build_records, compare, compare_crops,
+                         compare_weights, export, load_predictions, ranked_actions, top_indices)
 
 
 IDS = ["P08_01_0", "P20_01_0"]
@@ -70,6 +70,10 @@ class EnsembleTests(unittest.TestCase):
         actions = build_records(["clip"], models, "mean_joint")[0]["action_output"]
         self.assertEqual(list(actions)[:2], ["0,1", "1,0"])
         self.assertEqual(list(actions.values())[:2], [0.5, 0.5])
+        weighted = build_records(["clip"], models, "mean_joint", (0.4, 0.6))[0]
+        self.assertEqual(list(weighted["action_output"].items())[:2], [("1,0", 0.6), ("0,1", 0.4)])
+        self.assertEqual(weighted["verb_output"][:2], [0.4, 0.6])
+        self.assertEqual(weighted["noun_output"][:2], [0.6, 0.4])
 
     @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is required for round-trip export")
     def test_compare_and_replay(self):
@@ -141,6 +145,44 @@ class EnsembleTests(unittest.TestCase):
             export(paths, test_events, recipe, submission)
             self.assertEqual(torch.load(out / "validation.pt", weights_only=True),
                              torch.load(submission, weights_only=True))
+
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is required for round-trip export")
+    def test_weight_selection_and_replay(self):
+        import torch
+
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            events = root / "events.csv"
+            events.write_text("narration_id,participant_id,verb_class,noun_class\n"
+                              + "".join(f"{nid},{nid[:3]},1,1\n" for nid in IDS), encoding="utf-8")
+            test_events = root / "test.csv"
+            test_events.write_text("narration_id\n" + "\n".join(IDS) + "\n", encoding="utf-8")
+            strong, attention = ("exp_aug_strong", "exp_attn")
+            paths = {name: root / f"{name}.npz" for name in (strong, attention)}
+            correct, nouns = example_logits()
+            wrong = np.roll(correct, -1, axis=1)
+            write_predictions(paths[attention], IDS, wrong, nouns)
+            write_predictions(paths[strong], IDS, np.stack((correct[0], wrong[1])), nouns)
+            out = root / "comparison"
+            compare_weights(paths, events, out)
+            recipe = out / "recipe.json"
+            self.assertEqual(json.loads(recipe.read_text())["weights"], {strong: 0.5, attention: 0.5})
+
+            write_predictions(paths[strong], IDS, correct, nouns)
+            compare_weights(paths, events, out)
+            selected = json.loads(recipe.read_text())
+            self.assertEqual(selected["weights"], {strong: 0.6, attention: 0.4})
+            hidden = np.full_like(LABELS, -1)
+            write_predictions(paths[strong], IDS, correct, nouns, hidden)
+            write_predictions(paths[attention], IDS, wrong, nouns, hidden)
+            submission = root / "submission.pt"
+            export(paths, test_events, recipe, submission)
+            self.assertEqual(torch.load(out / "validation.pt", weights_only=True),
+                             torch.load(submission, weights_only=True))
+            selected["weights"][attention] = 0.5
+            recipe.write_text(json.dumps(selected), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "sum to 1"):
+                export(paths, test_events, recipe, submission)
 
 
 if __name__ == "__main__":
