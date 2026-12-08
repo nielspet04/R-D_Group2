@@ -12,6 +12,8 @@ import matplotlib.pyplot as plt
 
 Needs for every run in RUNS below: metrics_eval.json, metrics.jsonl, preds_val.csv
 (and results/exp_longtail_la/sweep.csv for figure 2).
+Optional: results/exp_ensemble/{preds_val.csv,metrics_eval.json} (made by scripts/ensemble_report_files.py)
+add the ensemble to the tables and to figures 3 and 4.
 Writes PNG + PDF figures, tables.tex / tables.md / CSVs to results/report_figs/.
 """
 import argparse
@@ -27,6 +29,8 @@ RUNS = [("ar_videomae_full", "Baseline", "#666666"),
         ("exp_attn", "Attention pooling", "#257de0"),
         ("exp_aug_strong", "Strong aug + mixup", "#f47230"),
         ("exp_longtail_la", "Long-tail loss (tau=1)", "#6a4ce2")]
+if (R / "exp_ensemble" / "preds_val.csv").exists() and (R / "exp_ensemble" / "metrics_eval.json").exists():
+    RUNS.append(("exp_ensemble", "Ensemble (aug. + attn.)", "#00a37a"))  # keep it LAST: figures index RUNS[0..3]
 INK, MUTED, GRID = "#191919", "#666666", "#e6e6e6"
 plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 9, "axes.edgecolor": "#999999",
                      "axes.labelcolor": INK, "xtick.color": MUTED, "ytick.color": MUTED,
@@ -64,6 +68,7 @@ for r, name, _ in RUNS:
             mk = (c >= lo) & (c < hi); row[f"{kind} {b}"] = ok[mk].mean() * 100 if mk.any() else np.nan
     rows.append(row)
 T = pd.DataFrame(rows)
+
 base = T.loc[0, "Action@1"]; T.insert(4, "dAction@1", T["Action@1"] - base)
 T.round(2).to_csv(OUT / "table_all_runs.csv", index=False)
 
@@ -75,13 +80,17 @@ def tex(df, cols, fmt, caption, label):
     for _, x in df.iterrows():
         cells = [str(x[cols[0]])]
         for c in cols[1:]:
+            if pd.isna(x[c]):
+                cells.append("--")
+                continue
             s = fmt.get(c, "{:.1f}").format(x[c])
             cells.append(rf"\textbf{{{s}}}" if abs(x[c] - best[c]) < 1e-9 and c not in ("dAction@1",) else s)
         lines.append(" & ".join(cells) + r" \\")
     lines += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
     return "\n".join(lines)
 
-c1 = ["Run", "Verb@1", "Noun@1", "Action@1", "dAction@1", "Verb@5", "Noun@5", "Action@5"]
+# Table 1 matches the paper (Verb@5 / Noun@5 left out).
+c1 = ["Run", "Verb@1", "Noun@1", "Action@1", "dAction@1", "Action@5"]
 c2 = ["Run", "Verb freq", "Verb mid", "Verb rare", "Noun freq", "Noun mid", "Noun rare", "Verb mean-class recall", "Noun mean-class recall"]
 (OUT / "tables.tex").write_text(
     tex(T, c1, {"dAction@1": "{:+.2f}"}, "Action recognition on our validation split (7,450 clips, unseen participants). Top-1 / Top-5 accuracy (\\%).", "tab:main") + "\n\n" +
@@ -95,17 +104,22 @@ def md_table(df, nd):
                                            "## Table 2: by class frequency + mean-class recall", md_table(T[c2], 1)]) + "\n")
 
 # ---------- Fig 1: validation curves ----------
+# (a) all four trained runs + the ensemble as a dashed reference line (no per-epoch curve exists for an ensemble)
+# (b) validation CE only for runs with the same loss (the long-tail loss is a different objective -> left out)
 fig, ax = plt.subplots(1, 2, figsize=(7.2, 2.9))
-for r, name, col in RUNS[:3]:
+for r, name, col in RUNS[:4]:
     h = [json.loads(l) for l in open(R / r / "metrics.jsonl") if l.strip()]
     ep = [x["epoch"] for x in h]
     ax[0].plot(ep, [x["val"]["action_top1"] for x in h], color=col, lw=2, marker="o", ms=4, mec="white", mew=1, label=name)
-    ax[1].plot(ep, [x["val"]["loss"] for x in h], color=col, lw=2, marker="o", ms=4, mec="white", mew=1, label=name)
-    ax[0].annotate(name, (ep[-1], h[-1]["val"]["action_top1"]), xytext=(4, 0), textcoords="offset points", color=INK, fontsize=7.5, va="center")
+    if r != "exp_longtail_la":
+        ax[1].plot(ep, [x["val"]["loss"] for x in h], color=col, lw=2, marker="o", ms=4, mec="white", mew=1, label=name)
+if "exp_ensemble" in met:
+    ev = met["exp_ensemble"]["action_top1"]
+    ax[0].axhline(ev, color="#00a37a", lw=1.8, ls="--", label="Ensemble (aug. + attn.)")
 ax[0].set_ylabel("Action Top-1 (%)"); ax[1].set_ylabel("Validation loss (CE)")
 for a, t in zip(ax, ("(a) Validation action accuracy", "(b) Validation loss")):
     a.set_xlabel("Epoch"); a.set_title(t, loc="left", fontsize=9, color=INK); a.set_xticks(range(1, 11))
-ax[0].set_xlim(1, 12.8); ax[0].legend(loc="lower right", fontsize=7.5)
+ax[0].set_xlim(1, 10); ax[0].legend(loc="center right", fontsize=7, bbox_to_anchor=(1.0, 0.5))
 fig.tight_layout(); save(fig, "fig1_training_curves")
 
 # ---------- Fig 2: long-tail trade-off (post-hoc t sweep) ----------
@@ -125,14 +139,14 @@ fig.tight_layout(); save(fig, "fig2_longtail_tradeoff")
 
 # ---------- Fig 3: accuracy by class frequency ----------
 fig, ax = plt.subplots(1, 2, figsize=(7.2, 3.0), sharey=True)
-bk = ["freq", "mid", "rare"]; w = 0.2
+bk = ["freq", "mid", "rare"]; n = len(RUNS); w = 0.8 / n
 for a, kind in zip(ax, ("Verb", "Noun")):
     for i, (r, name, col) in enumerate(RUNS):
         vals = [T.loc[i, f"{kind} {b}"] for b in bk]
-        xs = np.arange(3) + (i - 1.5) * w
-        a.bar(xs, vals, width=w - 0.03, color=col, label=name)
+        xs = np.arange(3) + (i - (n - 1) / 2) * w
+        a.bar(xs, vals, width=w - 0.02, color=col, label=name)
         for x, v in zip(xs, vals):
-            a.text(x, v + 1, f"{v:.0f}", ha="center", fontsize=6.5, color=INK)
+            a.text(x, v + 1, f"{v:.0f}", ha="center", fontsize=6, color=INK)
     a.set_xticks(range(3)); a.set_xticklabels(["frequent\n(≥100)", "middle\n(10–99)", "rare\n(<10)"])
     a.set_title(f"{kind}", loc="left", fontsize=9, color=INK); a.grid(axis="x", visible=False)
 ax[0].set_ylabel("Top-1 accuracy (%)"); ax[0].legend(fontsize=7, loc="upper right")
@@ -144,16 +158,23 @@ def per_part(p):
     pid = p["narration_id"].str.split("_").str[0]
     ok = p["action_pred"] == p["verb_true"].astype(str) + "," + p["noun_true"].astype(str)
     return ok.groupby(pid).mean() * 100, ok.groupby(pid).size()
-pb, sz = per_part(preds["ar_videomae_full"]); pa, _ = per_part(preds["exp_aug_strong"])
-fig, ax = plt.subplots(figsize=(4.8, 2.8)); xs = np.arange(len(pb)); w = 0.38
-ax.bar(xs - w / 2, pb.values, w - 0.04, color="#666666", label="Baseline")
-ax.bar(xs + w / 2, pa.values, w - 0.04, color="#f47230", label="Strong aug + mixup")
-for x, v in zip(xs - w / 2, pb.values): ax.text(x, v + 0.6, f"{v:.0f}", ha="center", fontsize=6.5)
-for x, v in zip(xs + w / 2, pa.values): ax.text(x, v + 0.6, f"{v:.0f}", ha="center", fontsize=6.5)
+SER = [("Baseline", "ar_videomae_full", "#666666"), ("Strong aug + mixup", "exp_aug_strong", "#f47230")]
+if "exp_ensemble" in preds:
+    SER.append(("Ensemble (aug. + attn.)", "exp_ensemble", "#00a37a"))
+pp = {r: per_part(preds[r]) for _, r, _ in SER}
+pb, sz = pp["ar_videomae_full"]
+fig, ax = plt.subplots(figsize=(4.8, 2.8)); xs = np.arange(len(pb)); n = len(SER); w = 0.8 / n
+for i, (lab, r, col) in enumerate(SER):
+    vals = pp[r][0].reindex(pb.index).values
+    pos = xs + (i - (n - 1) / 2) * w
+    ax.bar(pos, vals, w - 0.03, color=col, label=lab)
+    for x, v in zip(pos, vals): ax.text(x, v + 0.6, f"{v:.0f}", ha="center", fontsize=6)
 ax.set_xticks(xs); ax.set_xticklabels([f"{p}\n(n={sz[p]})" for p in pb.index]); ax.set_ylabel("Action Top-1 (%)")
-ax.grid(axis="x", visible=False); ax.set_ylim(0, 44); ax.legend(fontsize=7.5, loc="upper left", ncol=2)
+ax.grid(axis="x", visible=False); ax.set_ylim(0, 48); ax.legend(fontsize=6.5, loc="upper left", ncol=n)
 fig.tight_layout(); save(fig, "fig4_per_participant")
-pd.DataFrame({"participant": pb.index, "clips": sz.values, "baseline": pb.values.round(1), "aug_strong": pa.values.round(1)}).to_csv(OUT / "table_per_participant.csv", index=False)
+tab = {"participant": pb.index, "clips": sz.values}
+for lab, r, _ in SER: tab[r] = pp[r][0].reindex(pb.index).values.round(1)
+pd.DataFrame(tab).to_csv(OUT / "table_per_participant.csv", index=False)
 
 # ---------- Fig 5: per-class recall vs training frequency ----------
 fig, ax = plt.subplots(1, 2, figsize=(7.2, 3.0))

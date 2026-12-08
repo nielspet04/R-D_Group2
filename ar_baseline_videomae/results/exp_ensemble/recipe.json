@@ -1,0 +1,7 @@
+{
+  "runs": [
+    "exp_aug_strong",
+    "exp_attn"
+  ],
+  "method": "mean_joint"
+}

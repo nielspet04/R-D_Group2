@@ -1,0 +1,160 @@
+[
+  {
+    "runs": [
+      "exp_aug_strong"
+    ],
+    "method": "mean_joint",
+    "events": 7450,
+    "verb_top1": 59.14093959731544,
+    "verb_top5": 83.90604026845637,
+    "noun_top1": 39.651006711409394,
+    "noun_top5": 63.66442953020134,
+    "action_top1": 29.677852348993287,
+    "action_top5": 47.55704697986577,
+    "by_participant": {
+      "P08": {
+        "events": 2024,
+        "action_top1": 31.027667984189723
+      },
+      "P20": {
+        "events": 922,
+        "action_top1": 19.197396963123644
+      },
+      "P21": {
+        "events": 245,
+        "action_top1": 19.591836734693878
+      },
+      "P28": {
+        "events": 2668,
+        "action_top1": 37.668665667166415
+      },
+      "P29": {
+        "events": 989,
+        "action_top1": 19.61577350859454
+      },
+      "P37": {
+        "events": 602,
+        "action_top1": 26.411960132890368
+      }
+    }
+  },
+  {
+    "runs": [
+      "exp_attn"
+    ],
+    "method": "mean_joint",
+    "events": 7450,
+    "verb_top1": 59.006711409395976,
+    "verb_top5": 84.10738255033557,
+    "noun_top1": 38.939597315436245,
+    "noun_top5": 64.28187919463087,
+    "action_top1": 28.993288590604028,
+    "action_top5": 47.83892617449664,
+    "by_participant": {
+      "P08": {
+        "events": 2024,
+        "action_top1": 30.237154150197625
+      },
+      "P20": {
+        "events": 922,
+        "action_top1": 18.980477223427332
+      },
+      "P21": {
+        "events": 245,
+        "action_top1": 20.0
+      },
+      "P28": {
+        "events": 2668,
+        "action_top1": 36.54422788605697
+      },
+      "P29": {
+        "events": 989,
+        "action_top1": 17.89686552072801
+      },
+      "P37": {
+        "events": 602,
+        "action_top1": 28.57142857142857
+      }
+    }
+  },
+  {
+    "runs": [
+      "exp_aug_strong",
+      "exp_attn"
+    ],
+    "method": "mean_joint",
+    "events": 7450,
+    "verb_top1": 59.69127516778523,
+    "verb_top5": 84.68456375838926,
+    "noun_top1": 40.45637583892617,
+    "noun_top5": 65.98657718120805,
+    "action_top1": 30.550335570469798,
+    "action_top5": 49.664429530201346,
+    "by_participant": {
+      "P08": {
+        "events": 2024,
+        "action_top1": 31.027667984189723
+      },
+      "P20": {
+        "events": 922,
+        "action_top1": 20.607375271149674
+      },
+      "P21": {
+        "events": 245,
+        "action_top1": 21.63265306122449
+      },
+      "P28": {
+        "events": 2668,
+        "action_top1": 38.56821589205398
+      },
+      "P29": {
+        "events": 989,
+        "action_top1": 20.323559150657232
+      },
+      "P37": {
+        "events": 602,
+        "action_top1": 29.069767441860467
+      }
+    }
+  },
+  {
+    "runs": [
+      "exp_aug_strong",
+      "exp_attn"
+    ],
+    "method": "reciprocal_rank",
+    "events": 7450,
+    "verb_top1": 59.69127516778523,
+    "verb_top5": 84.68456375838926,
+    "noun_top1": 40.45637583892617,
+    "noun_top5": 65.98657718120805,
+    "action_top1": 30.174496644295303,
+    "action_top5": 49.15436241610738,
+    "by_participant": {
+      "P08": {
+        "events": 2024,
+        "action_top1": 31.077075098814227
+      },
+      "P20": {
+        "events": 922,
+        "action_top1": 19.84815618221258
+      },
+      "P21": {
+        "events": 245,
+        "action_top1": 20.0
+      },
+      "P28": {
+        "events": 2668,
+        "action_top1": 38.04347826086957
+      },
+      "P29": {
+        "events": 989,
+        "action_top1": 20.12133468149646
+      },
+      "P37": {
+        "events": 602,
+        "action_top1": 28.737541528239202
+      }
+    }
+  }
+]
