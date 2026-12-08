@@ -16,6 +16,7 @@ N_ACTION = 100
 RANK_DEPTH = 5
 RUN_ORDER = ("exp_aug_strong", "exp_attn", "ar_videomae_full")
 METHODS = ("mean_joint", "reciprocal_rank")
+METRIC_KEYS = [f"{task}_top{k}" for task in ("verb", "noun", "action") for k in (1, 5)]
 
 
 def read_events(path, labelled):
@@ -34,8 +35,12 @@ def read_events(path, labelled):
     return ids, labels, participants
 
 
-def load_predictions(path, ids, labels=None):
+def load_predictions(path, ids, labels=None, *, eval_crops=None):
     with np.load(path, allow_pickle=False) as data:
+        if eval_crops is not None:
+            crops = data["eval_crops"] if "eval_crops" in data else np.array(1)
+            if crops.ndim != 0 or crops.dtype.kind not in "iu" or crops.item() != eval_crops:
+                raise ValueError(f"{path}: expected predictions from {eval_crops} crop(s)")
         source_ids = data["narration_id"]
         if source_ids.ndim != 1 or source_ids.dtype.kind != "U":
             raise ValueError(f"{path}: narration_id must be a one-dimensional string array")
@@ -106,15 +111,19 @@ def hits_for(verb, noun, action, label):
             for hit in (top[0] == target, target in top)]
 
 
+def score(models, method, labels):
+    return np.array([hits_for(verb, noun, action, label)
+                     for (verb, noun, action, _), label in zip(predictions_for(models, method), labels)])
+
+
 def summarize(hits, participants):
-    keys = [f"{task}_top{k}" for task in ("verb", "noun", "action") for k in (1, 5)]
-    overall = dict(zip(keys, (hits.mean(axis=0) * 100).tolist()))
+    overall = dict(zip(METRIC_KEYS, (hits.mean(axis=0) * 100).tolist()))
     groups = {}
     for participant in np.unique(participants):
         mask = participants == participant
         groups[participant] = {
             "events": int(mask.sum()),
-            "action_top1": float(hits[mask, keys.index("action_top1")].mean() * 100),
+            **dict(zip(METRIC_KEYS[::2], (hits[mask, ::2].mean(axis=0) * 100).tolist())),
         }
     return {"events": len(hits), **overall, "by_participant": groups}
 
@@ -163,7 +172,7 @@ def compare(paths, events, out_dir):
     names = [name for name in RUN_ORDER if name in paths]
     if len(names) < 2 or set(names) != paths.keys() or names[0] != RUN_ORDER[0]:
         raise ValueError("Compare requires exp_aug_strong and at least one other supported checkpoint")
-    predictions = {name: load_predictions(paths[name], ids, labels) for name in names}
+    predictions = {name: load_predictions(paths[name], ids, labels, eval_crops=1) for name in names}
     candidates = [([name], "mean_joint") for name in names]
     candidates += [(names[:size], method) for size in range(2, len(names) + 1) for method in METHODS]
     results = []
@@ -171,8 +180,7 @@ def compare(paths, events, out_dir):
     best_hits = None
     for runs, method in candidates:
         models = [predictions[name] for name in runs]
-        hits = np.array([hits_for(verb, noun, action, label)
-                         for (verb, noun, action, _), label in zip(predictions_for(models, method), labels)])
+        hits = score(models, method, labels)
         metrics = summarize(hits, participants)
         result = {"runs": runs, "method": method, **metrics}
         results.append(result)
@@ -189,6 +197,50 @@ def compare(paths, events, out_dir):
     print(f"Selected {'+'.join(recipe['runs'])} ({recipe['method']}) at {best['action_top1']:.4f}%")
 
 
+def compare_crops(center_path, three_crop_path, attention_path, events, out_dir):
+    """Keep the selected checkpoint ensemble fixed and vary the strong model's crops."""
+    ids, labels, participants = read_events(events, labelled=True)
+    if len(set(participants)) < 2:
+        raise ValueError("The crop comparison requires at least two validation participants")
+    center = load_predictions(center_path, ids, labels, eval_crops=1)
+    three_crop = load_predictions(three_crop_path, ids, labels, eval_crops=3)
+    attention = load_predictions(attention_path, ids, labels, eval_crops=1)
+    method = "mean_joint"
+    baseline_hits = score([center, attention], method, labels)
+    candidate_hits = score([three_crop, attention], method, labels)
+    baseline = summarize(baseline_hits, participants)
+    candidate = summarize(candidate_hits, participants)
+    largest = max(baseline["by_participant"], key=lambda p: baseline["by_participant"][p]["events"])
+    action_column = METRIC_KEYS.index("action_top1")
+    action_delta = candidate_hits[:, action_column].astype(int) - baseline_hits[:, action_column].astype(int)
+    gain = 100.0 * int(action_delta.sum()) / len(ids)
+    gain_without_largest = 100.0 * float(action_delta[participants != largest].mean())
+    minimum_gain = 0.3
+    promoted = gain >= minimum_gain and gain_without_largest > 0
+    counts = {"exp_aug_strong": 3 if promoted else 1, "exp_attn": 1}
+    recipe = {"runs": list(counts), "method": method, "eval_crops": counts}
+    comparison = {
+        "single_center": summarize(score([center], method, labels), participants),
+        "single_three_crop": summarize(score([three_crop], method, labels), participants),
+        "ensemble_center": baseline,
+        "ensemble_three_crop": candidate,
+        "action_top1_gain_pp": gain,
+        "excluded_participant": largest,
+        "action_top1_gain_without_largest_pp": gain_without_largest,
+        "minimum_gain_pp": minimum_gain,
+        "promoted": promoted,
+    }
+    selected_models = [three_crop if promoted else center, attention]
+    rows = build_records(ids, selected_models, method)
+    save_verified(out_dir / "validation.pt", rows, ids, labels, candidate_hits if promoted else baseline_hits)
+    (out_dir / "comparison.json").write_text(json.dumps(comparison, indent=2) + "\n", encoding="utf-8")
+    (out_dir / "recipe.json").write_text(json.dumps(recipe, indent=2) + "\n", encoding="utf-8")
+    print(f"Ensemble Action Top-1: {baseline['action_top1']:.4f}% center, "
+          f"{candidate['action_top1']:.4f}% three crops ({gain:+.4f} pp)")
+    print(f"Gain without {largest}: {gain_without_largest:+.4f} pp. "
+          f"Selected {counts['exp_aug_strong']} crop(s) for exp_aug_strong.")
+
+
 def export(paths, events, recipe_path, out):
     recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
     runs, method = recipe["runs"], recipe["method"]
@@ -197,8 +249,12 @@ def export(paths, events, recipe_path, out):
         raise ValueError(f"{recipe_path}: invalid ensemble recipe")
     if set(runs) != paths.keys():
         raise ValueError(f"Supply test logits for exactly these checkpoints: {', '.join(runs)}")
+    crops = recipe.get("eval_crops", dict.fromkeys(runs, 1))
+    if (not isinstance(crops, dict) or crops.keys() != paths.keys()
+            or any(type(count) is not int or count not in (1, 3) for count in crops.values())):
+        raise ValueError(f"{recipe_path}: invalid crop counts in ensemble recipe")
     ids, _, _ = read_events(events, labelled=False)
-    models = [load_predictions(paths[name], ids) for name in runs]
+    models = [load_predictions(paths[name], ids, eval_crops=crops[name]) for name in runs]
     save_verified(out, build_records(ids, models, method), ids)
     print(f"Verified {len(ids)} events in {out}")
 
@@ -208,6 +264,12 @@ def main():
     subcommands = parser.add_subparsers(dest="command", required=True)
     validation = subcommands.add_parser("compare", help="compare on the labelled participant split")
     validation.add_argument("--out-dir", required=True, type=Path)
+    crops = subcommands.add_parser("compare-crops", help="compare three crops against the center-only ensemble")
+    crops.add_argument("--events", required=True, type=Path)
+    crops.add_argument("--out-dir", required=True, type=Path)
+    crops.add_argument("--center", required=True, type=Path, help="center-only exp_aug_strong NPZ")
+    crops.add_argument("--three-crop", required=True, type=Path, help="three-crop exp_aug_strong NPZ")
+    crops.add_argument("--attention", required=True, type=Path, help="center-only exp_attn NPZ")
     test = subcommands.add_parser("export", help="apply the frozen validation recipe to test logits")
     test.add_argument("--recipe", required=True, type=Path)
     test.add_argument("--out", required=True, type=Path)
@@ -216,7 +278,7 @@ def main():
         subcommand.add_argument("--run", required=True, action="append", metavar="NAME=NPZ")
     args = parser.parse_args()
     paths = {}
-    for entry in args.run:
+    for entry in getattr(args, "run", ()):
         name, separator, path = entry.partition("=")
         if not separator or name not in RUN_ORDER or not path or name in paths:
             parser.error(f"Invalid or duplicate --run {entry!r}; use NAME=NPZ with {', '.join(RUN_ORDER)}")
@@ -224,6 +286,8 @@ def main():
     try:
         if args.command == "compare":
             compare(paths, args.events, args.out_dir)
+        elif args.command == "compare-crops":
+            compare_crops(args.center, args.three_crop, args.attention, args.events, args.out_dir)
         else:
             export(paths, args.events, args.recipe, args.out)
     except (ValueError, KeyError, OSError) as exc:

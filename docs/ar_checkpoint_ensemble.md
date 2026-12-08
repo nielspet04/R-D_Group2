@@ -93,3 +93,71 @@ combined validator from a checkout of this repository.
 ```bash
 python scripts/validate_codabench_bundle.py "$COURSE_TEST" "$AR_FILE" "$STA_FILE" "$ZIP_FILE"
 ```
+
+## Test three crops on the selected ensemble
+
+The selected center-only recipe uses `exp_aug_strong` and `exp_attn` with
+`mean_joint` and scored 30.55% Action Top-1 on the participant split. This
+experiment changes only the views of `exp_aug_strong`. Start from the VSC
+checkout and variables in the validation section above.
+
+Run a short three-crop timing job before sizing the full allocations.
+
+```bash
+sbatch scripts/eval_ar.sbatch exp_aug_strong 3 256
+```
+
+Use the timing job's elapsed time to set the full job's wall time with
+`sbatch --time=HH:MM:SS`. After the smoke test succeeds, run both modes on
+the entire split. The following commands capture the job IDs and use the
+launcher's default wall time.
+
+```bash
+CENTER_JOB=$(sbatch --parsable scripts/eval_ar.sbatch exp_aug_strong 1)
+THREE_JOB=$(sbatch --parsable scripts/eval_ar.sbatch exp_aug_strong 3)
+CENTER_JOB=${CENTER_JOB%%;*}
+THREE_JOB=${THREE_JOB%%;*}
+```
+
+After both jobs succeed, check their checkpoint hashes and confirm both used
+the same `best.pt`. Reuse the center-only `exp_attn` validation scores from
+the ensemble run, with their original checkpoint. The comparison checks IDs
+and labels, reports overall and per-participant Top-1, and selects three
+crops if the ensemble gains at least 0.3 percentage points and still gains
+after excluding the largest validation participant.
+
+```bash
+CROP_REVIEW="$VSC_SCRATCH/ar-ensemble/three-crop-$THREE_JOB"
+python scripts/ensemble_ar.py compare-crops --events "$VAL" --out-dir "$CROP_REVIEW" \
+    --center "$RUNS/exp_aug_strong_val_1crop_$CENTER_JOB/val_logits.npz" \
+    --three-crop "$RUNS/exp_aug_strong_val_3crop_$THREE_JOB/val_logits.npz" \
+    --attention "$RUNS/exp_attn/val_logits.npz"
+cat "$CROP_REVIEW/recipe.json"
+```
+
+If the recipe selects one crop for `exp_aug_strong`, use the existing
+ensemble submission. If it selects three, run hidden-test inference with the
+same checkpoint and reuse the verified center-only `exp_attn` test scores
+from the same course CSV. Size the test allocation using the measured
+validation job time.
+
+```bash
+TEST_JOB=$(sbatch --parsable scripts/predict_test.sbatch exp_aug_strong "$COURSE_TEST" 3)
+TEST_JOB=${TEST_JOB%%;*}
+```
+
+After the test job succeeds, match its checkpoint hash against the three-crop
+validation job and its course CSV hash against `exp_attn` test inference.
+Export using the selected recipe.
+
+```bash
+AR_FILE="$CROP_REVIEW/submission.pt"
+python scripts/ensemble_ar.py export --events "$COURSE_TEST" \
+    --recipe "$CROP_REVIEW/recipe.json" --out "$AR_FILE" \
+    --run "exp_aug_strong=$RUNS/exp_aug_strong_test_3crop_$TEST_JOB/val_logits.npz" \
+    --run "exp_attn=$RUNS/exp_attn_test/val_logits.npz"
+```
+
+Use the combined validator above with a new ZIP path and the STA payload
+from the submission that scored 13.98. Compare its SHA-256 with the
+`submission_sta.pt` entry in that archive before packaging.

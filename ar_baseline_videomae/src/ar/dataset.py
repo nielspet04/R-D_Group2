@@ -39,8 +39,9 @@ def decode_frames(path: str, times: np.ndarray) -> np.ndarray:
 
 class ClipDataset(Dataset):
     def __init__(self, df, video_root, frames=16, train=False, crop=224, aug="basic",
-                 seed=1, skip_missing=False):
+                 seed=1, skip_missing=False, eval_crops=1):
         self.T, self.train, self.crop, self.aug, self.seed = frames, train, crop, aug, seed
+        self.eval_crops = eval_crops
         self.epoch = 0
         paths, missing = {}, []
         for vid in df["video_id"].unique():
@@ -114,6 +115,14 @@ class ClipDataset(Dataset):
             top, left = int(rng.integers(0, nh - cs + 1)), int(rng.integers(0, nw - cs + 1))
         else:
             top, left = (nh - cs) // 2, (nw - cs) // 2
+        if not self.train and self.eval_crops == 3:
+            # Move along the long axis. The middle view uses the usual center crop.
+            if nw >= nh:
+                corners = ((top, 0), (top, left), (top, nw - cs))
+            else:
+                corners = ((0, left), (top, left), (nh - cs, left))
+            crops = torch.stack([x[:, :, y:y + cs, col:col + cs] for y, col in corners])
+            return (crops - MEAN) / STD
         x = x[:, :, top:top + cs, left:left + cs]
         if aug and rng.random() < 0.5:
             x = x.flip(-1)

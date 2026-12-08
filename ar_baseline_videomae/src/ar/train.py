@@ -76,10 +76,15 @@ def parse_args():
     p.add_argument("--max_val", type=int, default=0, help="only use the first N validation clips")
     p.add_argument("--no_resume", action="store_true")
     p.add_argument("--eval_only", action="store_true")
+    p.add_argument("--eval_crops", type=int, choices=(1, 3), default=1,
+                   help="evaluate the center alone or three spatial crops of the same frames")
     p.add_argument("--ckpt", help="checkpoint for --eval_only (default: <out_dir>/best.pt)")
     p.add_argument("--export", action="store_true", help="write preds_val.csv after (final) evaluation")
     p.add_argument("--export_json", action="store_true", help="also write EPIC-style preds_val.json")
-    return p.parse_args()
+    args = p.parse_args()
+    if args.eval_crops != 1 and not args.eval_only:
+        p.error("--eval_crops 3 requires --eval_only")
+    return args
 
 
 def set_seed(s):
@@ -119,17 +124,25 @@ def evaluate(model, loader, dev, amp_dtype, collect=False):
     model.eval()
     meter, store = Meter(), []
     for x, v, n, idx in loader:
-        x = x.to(dev, non_blocking=True)
-        with torch.autocast(device_type=dev.type, dtype=amp_dtype, enabled=amp_dtype is not None):
-            vl, nl = model(x)
-        vl, nl = vl.float().cpu(), nl.float().cpu()
+        views = x.unbind(dim=1) if x.ndim == 6 else (x,)
+        scores = []
+        for view in views:
+            view = view.to(dev, non_blocking=True)
+            with torch.autocast(device_type=dev.type, dtype=amp_dtype, enabled=amp_dtype is not None):
+                vl, nl = model(view)
+            scores.append((vl.float().cpu(), nl.float().cpu()))
+        vl, nl = scores[0]
+        if len(views) > 1:
+            # Log of the mean probability is a valid logit for downstream softmax.
+            vl, nl = (torch.stack(head).log_softmax(dim=-1).logsumexp(dim=0) - math.log(len(views))
+                      for head in zip(*scores))
         meter.update(vl, nl, v, n)
         if collect:
             store.append((idx, vl, nl))
     return meter.compute(), store
 
 
-def export_predictions(df, store, out_dir, export_json):
+def export_predictions(df, store, out_dir, export_json, *, eval_crops=1):
     idx = torch.cat([s[0] for s in store])
     order = idx.argsort()
     idx = idx[order]
@@ -142,11 +155,12 @@ def export_predictions(df, store, out_dir, export_json):
     sub = df.iloc[idx.numpy()].reset_index(drop=True)
     rows = pd_rows(sub, vl, nl, top_i, n_noun)
     pd.DataFrame(rows).to_csv(out_dir / "preds_val.csv", index=False)
-    # raw logits, so post-hoc analyses (scripts/logit_sweep.py) need no GPU
+    # Scores are raw logits for one crop and log-mean probabilities for three.
     np.savez_compressed(out_dir / "val_logits.npz", verb=vl.numpy().astype(np.float32),
                         noun=nl.numpy().astype(np.float32),
                         narration_id=sub["narration_id"].to_numpy().astype(str),
-                        verb_true=sub["verb_class"].to_numpy(), noun_true=sub["noun_class"].to_numpy())
+                        verb_true=sub["verb_class"].to_numpy(), noun_true=sub["noun_class"].to_numpy(),
+                        eval_crops=eval_crops)
     if export_json:
         results = {}
         for r, nid in enumerate(sub["narration_id"]):
@@ -235,7 +249,8 @@ def main():
         if df is not None and (df["verb_class"].max() >= args.n_verb or df["noun_class"].max() >= args.n_noun):
             raise SystemExit(f"{name}: class id out of range (check --n_verb/--n_noun)")
 
-    va_ds = ClipDataset(va_df, args.video_root, args.frames, False, args.crop, "none", args.seed, args.skip_missing)
+    va_ds = ClipDataset(va_df, args.video_root, args.frames, False, args.crop, "none", args.seed,
+                        args.skip_missing, eval_crops=args.eval_crops)
     va_loader = make_loader(va_ds, args, dev, shuffle=False)
 
     model = VideoMAEVerbNoun(args.model, args.frames, args.n_verb, args.n_noun, args.dropout,
@@ -248,7 +263,7 @@ def main():
         print(json.dumps(metrics, indent=1), flush=True)
         (out / "metrics_eval.json").write_text(json.dumps(metrics, indent=1))
         if store:
-            export_predictions(va_ds.df, store, out, args.export_json)
+            export_predictions(va_ds.df, store, out, args.export_json, eval_crops=args.eval_crops)
         return
 
     tr_ds = ClipDataset(tr_df, args.video_root, args.frames, True, args.crop, args.aug, args.seed, args.skip_missing)

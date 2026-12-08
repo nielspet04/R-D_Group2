@@ -7,7 +7,7 @@ import unittest
 
 import numpy as np
 
-from ensemble_ar import (N_ACTION, N_NOUN, N_VERB, build_records, compare, export,
+from ensemble_ar import (N_ACTION, N_NOUN, N_VERB, build_records, compare, compare_crops, export,
                          load_predictions, ranked_actions, top_indices)
 
 
@@ -15,9 +15,9 @@ IDS = ["P08_01_0", "P20_01_0"]
 LABELS = np.array([[1, 1], [1, 1]])
 
 
-def write_predictions(path, ids, verbs, nouns, labels=LABELS):
+def write_predictions(path, ids, verbs, nouns, labels=LABELS, **metadata):
     np.savez(path, narration_id=ids, verb=verbs, noun=nouns,
-             verb_true=labels[:, 0], noun_true=labels[:, 1])
+             verb_true=labels[:, 0], noun_true=labels[:, 1], **metadata)
 
 
 def example_logits():
@@ -99,6 +99,46 @@ class EnsembleTests(unittest.TestCase):
             self.assertEqual(json.loads(recipe.read_text())["method"], "mean_joint")
             submission = root / "submission.pt"
             export(test_paths, test_events, recipe, submission)
+            self.assertEqual(torch.load(out / "validation.pt", weights_only=True),
+                             torch.load(submission, weights_only=True))
+
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is required for round-trip export")
+    def test_crop_selection_and_replay(self):
+        import torch
+
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            events = root / "events.csv"
+            events.write_text("narration_id,participant_id,verb_class,noun_class\n"
+                              + "".join(f"{nid},{nid[:3]},1,1\n" for nid in IDS), encoding="utf-8")
+            test_events = root / "test.csv"
+            test_events.write_text("narration_id\n" + "\n".join(IDS) + "\n", encoding="utf-8")
+            center, three, attention = (root / f"{name}.npz" for name in ("center", "three", "attention"))
+            good_verbs, nouns = example_logits()
+            bad_verbs = np.roll(good_verbs, -1, axis=1)
+            attention_verbs = np.zeros_like(good_verbs)
+            write_predictions(center, IDS, bad_verbs, nouns)
+            write_predictions(attention, IDS, attention_verbs, nouns)
+            out = root / "review"
+            # A gain confined to the largest group keeps the center recipe.
+            write_predictions(three, IDS, np.stack((good_verbs[0], bad_verbs[1])), nouns, eval_crops=3)
+            compare_crops(center, three, attention, events, out)
+            recipe = out / "recipe.json"
+            self.assertEqual(json.loads(recipe.read_text())["eval_crops"]["exp_aug_strong"], 1)
+
+            write_predictions(three, IDS, good_verbs, nouns, eval_crops=3)
+            compare_crops(center, three, attention, events, out)
+            self.assertEqual(json.loads(recipe.read_text())["eval_crops"]["exp_aug_strong"], 3)
+            test_labels = np.full_like(LABELS, -1)
+            write_predictions(center, IDS, bad_verbs, nouns, test_labels)
+            write_predictions(three, IDS, good_verbs, nouns, test_labels, eval_crops=3)
+            write_predictions(attention, IDS, attention_verbs, nouns, test_labels)
+            submission = root / "submission.pt"
+            paths = {"exp_aug_strong": center, "exp_attn": attention}
+            with self.assertRaisesRegex(ValueError, "from 3 crop"):
+                export(paths, test_events, recipe, submission)
+            paths["exp_aug_strong"] = three
+            export(paths, test_events, recipe, submission)
             self.assertEqual(torch.load(out / "validation.pt", weights_only=True),
                              torch.load(submission, weights_only=True))
 
